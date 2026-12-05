@@ -40,22 +40,16 @@ pub fn is_signed(path: &Path) -> bool {
     }
 }
 
-/// True when Windows marked the file as downloaded from the internet (Mark-of-the-Web, zone 3 or 4).
-pub fn from_internet(path: &Path) -> bool {
+/// Mark-of-the-Web, from one read of the file's Zone.Identifier stream (a scan asks for every file): whether
+/// Windows marked the file as downloaded from the internet (zone 3 or 4), and the address a browser says it came from.
+pub fn motw(path: &Path) -> (bool, Option<String>) {
     let mut ads = path.as_os_str().to_owned();
     ads.push(":Zone.Identifier");
-    std::fs::read(&ads)
-        .map(|b| String::from_utf8_lossy(&b).lines().any(|l| matches!(l.trim(), "ZoneId=3" | "ZoneId=4")))
-        .unwrap_or(false)
-}
-
-/// Where a browser downloaded the file from (HostUrl in its Mark-of-the-Web), when it says.
-pub fn download_url(path: &Path) -> Option<String> {
-    let mut ads = path.as_os_str().to_owned();
-    ads.push(":Zone.Identifier");
-    let text = std::fs::read(&ads).ok()?;
-    String::from_utf8_lossy(&text).lines().find_map(|l| l.trim().strip_prefix("HostUrl=").map(str::to_string))
-        .filter(|u| u.starts_with("http"))
+    let Ok(text) = std::fs::read(&ads) else { return (false, None) };
+    let text = String::from_utf8_lossy(&text);
+    let web = text.lines().any(|l| matches!(l.trim(), "ZoneId=3" | "ZoneId=4"));
+    let url = text.lines().find_map(|l| l.trim().strip_prefix("HostUrl=").map(str::to_string)).filter(|u| u.starts_with("http"));
+    (web, url)
 }
 
 struct Handle(HANDLE);

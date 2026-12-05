@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use md5::Md5;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
@@ -874,7 +874,7 @@ fn scan_packed(path: &Path, shown: &str, sigs: &Sigs, scanner: &mut Scanners, de
 // --- one file ------------------------------------------------------------------------
 
 /// Cached per-file result: reused when size and mtime match (hits only while the signature version matches).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub size: u64,
     pub mtime: u64,
@@ -883,6 +883,69 @@ pub struct Entry {
     pub md5: String,
     pub ver: String,
     pub hits: Vec<String>,
+    /// What the archive/container checks found inside the file with signatures `ver`: (a member was encrypted,
+    /// [(is a threat, name, path)]). None: not opened yet.
+    pub members: Option<(bool, Vec<(bool, String, String)>)>,
+}
+
+impl Entry {
+    /// Compact form for the cache: raw hashes and length-prefixed strings, ~120 bytes for a clean file
+    /// (as JSON it was ~330, and a full disk's cache passed 1 GB). None if a hash isn't valid hex.
+    fn encode(&self) -> Option<Vec<u8>> {
+        let mut b = Vec::with_capacity(128);
+        b.extend(self.size.to_le_bytes());
+        b.extend(self.mtime.to_le_bytes());
+        for (h, n) in [(&self.sha256, 32), (&self.sha1, 20), (&self.md5, 16)] {
+            b.extend(hex::decode(h).ok().filter(|r| r.len() == n)?);
+        }
+        let text = |b: &mut Vec<u8>, s: &str| { b.extend((s.len() as u32).to_le_bytes()); b.extend(s.as_bytes()); };
+        text(&mut b, &self.ver);
+        b.extend((self.hits.len() as u32).to_le_bytes());
+        self.hits.iter().for_each(|h| text(&mut b, h));
+        match &self.members {
+            None => b.push(0),
+            Some((encrypted, found)) => {
+                b.extend([1, *encrypted as u8]);
+                b.extend((found.len() as u32).to_le_bytes());
+                for (threat, name, path) in found {
+                    b.push(*threat as u8);
+                    text(&mut b, name);
+                    text(&mut b, path);
+                }
+            }
+        }
+        Some(b)
+    }
+
+    fn decode(mut b: &[u8]) -> Option<Entry> {
+        fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+            let (head, rest) = b.split_at_checked(n)?;
+            *b = rest;
+            Some(head)
+        }
+        fn num(b: &mut &[u8]) -> Option<usize> {
+            Some(u32::from_le_bytes(take(b, 4)?.try_into().ok()?) as usize)
+        }
+        fn text(b: &mut &[u8]) -> Option<String> {
+            let n = num(b)?;
+            String::from_utf8(take(b, n)?.to_vec()).ok()
+        }
+        let b = &mut b;
+        let size = u64::from_le_bytes(take(b, 8)?.try_into().ok()?);
+        let mtime = u64::from_le_bytes(take(b, 8)?.try_into().ok()?);
+        let (sha256, sha1, md5) = (hex::encode(take(b, 32)?), hex::encode(take(b, 20)?), hex::encode(take(b, 16)?));
+        let ver = text(b)?;
+        let hits = (0..num(b)?).map(|_| text(b)).collect::<Option<Vec<_>>>()?;
+        let members = match take(b, 1)?[0] {
+            0 => None,
+            _ => {
+                let encrypted = take(b, 1)?[0] != 0;
+                let found = (0..num(b)?).map(|_| Some((take(b, 1)?[0] != 0, text(b)?, text(b)?))).collect::<Option<Vec<_>>>()?;
+                Some((encrypted, found))
+            }
+        };
+        Some(Entry { size, mtime, sha256, sha1, md5, ver, hits, members })
+    }
 }
 
 /// URLhaus's malware download addresses (`urlhaus.txt`, written by the update when an abuse.ch key is set).
@@ -905,7 +968,7 @@ pub fn normal_url(url: &str) -> String {
     u.trim_end_matches('/').to_string()
 }
 
-fn heuristics(path: &Path, in_downloads: bool) -> Vec<&'static str> {
+fn heuristics(path: &Path, in_downloads: bool, web: bool) -> Vec<&'static str> {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     let ext = ext_of(&name);
     let mut out = vec![];
@@ -920,7 +983,6 @@ fn heuristics(path: &Path, in_downloads: bool) -> Vec<&'static str> {
         out.push("Unsigned copy of a Windows DLL next to a signed program (DLL sideloading)");
     }
     if EXEC_EXT.contains(&ext.as_str()) && ![".dll", ".sys", ".lnk", ".jar"].contains(&ext.as_str()) {
-        let web = sys::from_internet(path);
         if (web || (in_downloads && (ext == ".exe" || ext == ".msi"))) && !sys::is_signed(path) {
             out.push(if web { "Unsigned program from the internet" } else { "Unsigned program in Downloads" });
         }
@@ -954,10 +1016,11 @@ fn in_package_dir(path: &str) -> bool {
 
 /// Program Files and Windows: only installers with admin rights can write there.
 fn in_protected_dir(path: &str) -> bool {
+    static DIRS: OnceLock<Vec<String>> = OnceLock::new(); // asked for every scanned file
+    let dirs = DIRS.get_or_init(|| ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot"].iter()
+        .filter_map(|v| std::env::var(v).ok()).map(|d| d.to_lowercase() + "\\").collect());
     let l = path.to_lowercase();
-    ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot"].iter()
-        .filter_map(|v| std::env::var(v).ok())
-        .any(|d| l.starts_with(&(d.to_lowercase() + "\\")))
+    dirs.iter().any(|d| l.starts_with(d))
 }
 
 /// A file's bytes: mapped on fixed disks, copied from USB, network and optical drives, where an unplug under a
@@ -987,6 +1050,26 @@ fn view(f: &File, copy: bool) -> io::Result<View> {
     }
 }
 
+/// An unchanged file after a signature update: true when no check that depends on the signatures reads it, so
+/// its cached hashes and hits still stand and the file is not read again (photos, videos, anything over
+/// MAX_BYTES: half the bytes of Program Files, most of a disk of media). The code's own checks (last part of
+/// `ver`) and the depth of the rules must be the same as when it was cached.
+fn no_reread(entry: &Entry, ext: &str, path: &Path, sigs: &Sigs) -> bool {
+    if entry.size > MAX_BYTES {
+        return true; // only ever hashed
+    }
+    let kind = |v: &str| (v.rsplit('|').next().map(String::from), v.contains("|deep"));
+    if entry.ver.is_empty() || kind(&entry.ver) != kind(&sigs.ver) {
+        return false;
+    }
+    let mut head = [0u8; 4096];
+    let n = File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+    let head = &head[..n];
+    // the normalized-text rules read every text file up to 4 MB (clamyara::normalize)
+    let text = sigs.norm.is_some() && entry.size <= 4 << 20 && !head.contains(&0);
+    n > 0 && !wants_yara(ext, head) && !crate::script::SCRIPT_EXT.contains(&ext) && !text
+}
+
 /// Returns the cache entry and the findings for one file. Reads each file once.
 /// Files whose SHA-256 is on the ignore list never produce findings.
 pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Option<Entry>,
@@ -997,8 +1080,14 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     let ext = ext_of(&shown);
     let mut entry = match cached {
         Some(c) if c.size == meta.len() && c.mtime == mtime => c,
-        _ => Entry { size: meta.len(), mtime, sha256: String::new(), sha1: String::new(), md5: String::new(), ver: String::new(), hits: vec![] },
+        _ => Entry { size: meta.len(), mtime, sha256: String::new(), sha1: String::new(), md5: String::new(), ver: String::new(), hits: vec![], members: None },
     };
+    if entry.ver != sigs.ver {
+        entry.members = None; // what is inside it gets the new signatures
+    }
+    if !entry.sha256.is_empty() && entry.ver != sigs.ver && no_reread(&entry, &ext, path, sigs) {
+        entry.ver = sigs.ver.clone(); // its hashes, checked against the new lists below, are all the new signatures see
+    }
     if entry.sha256.is_empty() || entry.ver != sigs.ver {
         let (mut a, mut b, mut c) = (Sha256::new(), Sha1::new(), Md5::new());
         let mut f = File::open(path)?;
@@ -1052,11 +1141,12 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
             found.push(finding(kind, h, &shown));
         }
     }
-    if depth == 0 && let Some(url) = sys::download_url(path).filter(|u| bad_url(u)) {
+    let (web, url) = if depth == 0 { sys::motw(path) } else { (false, None) };
+    if let Some(url) = url.filter(|u| bad_url(u)) {
         found.push(finding("threat", format!("Downloaded from a known malware address (URLhaus): {url}"), &shown));
     }
     if depth == 0 {
-        let reasons = heuristics(path, in_downloads);
+        let reasons = heuristics(path, in_downloads, web);
         found.extend(reasons.iter().map(|r| finding("suspicious", *r, &shown)));
         if reasons.iter().any(|r| r.starts_with("Unsigned program")) {
             // PE traits only count for unsigned programs from the internet
@@ -1068,17 +1158,25 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
         ENCRYPTED.set(false);
     }
     if depth < MAX_DEPTH {
-        if ARCHIVE_EXT.contains(&ext.as_str()) || OFFICE_X.contains(&ext.as_str()) {
-            if let Ok(f) = File::open(path) {
-                found.extend(timed("file: archive members", || scan_zip(io::BufReader::new(f), &shown, &ext, sigs, scanner, depth)));
+        // opened once per file and signature version: the result is cached with the entry
+        let (encrypted, inner) = entry.members.take().unwrap_or_else(|| {
+            let mut inner = vec![];
+            if ARCHIVE_EXT.contains(&ext.as_str()) || OFFICE_X.contains(&ext.as_str()) {
+                if let Ok(f) = File::open(path) {
+                    inner = timed("file: archive members", || scan_zip(io::BufReader::new(f), &shown, &ext, sigs, scanner, depth));
+                }
+            } else if PACKED_EXT.contains(&ext.as_str()) {
+                inner = timed("file: archive members", || scan_packed(path, &shown, sigs, scanner, depth));
+            } else if (CONTAINERS.contains(&ext.as_str()) || crate::mail::MAIL_EXT.contains(&ext.as_str())) && entry.size <= MAX_BYTES {
+                if let Ok(map) = File::open(path).and_then(|f| view(&f, sys::can_vanish(path))) {
+                    inner = timed("file: archive members", || scan_bytes(&map, &ext, &shown, sigs, scanner, depth));
+                }
             }
-        } else if PACKED_EXT.contains(&ext.as_str()) {
-            found.extend(timed("file: archive members", || scan_packed(path, &shown, sigs, scanner, depth)));
-        } else if (CONTAINERS.contains(&ext.as_str()) || crate::mail::MAIL_EXT.contains(&ext.as_str())) && entry.size <= MAX_BYTES {
-            if let Ok(map) = File::open(path).and_then(|f| view(&f, sys::can_vanish(path))) {
-                found.extend(timed("file: archive members", || scan_bytes(&map, &ext, &shown, sigs, scanner, depth)));
-            }
-        }
+            (ENCRYPTED.get(), inner.into_iter().map(|f| (f.kind == "threat", f.name, f.path)).collect())
+        });
+        ENCRYPTED.set(encrypted);
+        found.extend(inner.iter().map(|(threat, name, path)| finding(if *threat { "threat" } else { "suspicious" }, name, path)));
+        entry.members = Some((encrypted, inner));
     }
     // ClamAV's PUA hashes include Microsoft runtimes (msvcr120 in Epic's signed prerequisite MSI): inside a validly
     // signed package, "potentially unwanted" members are the publisher's choice, not an attack
@@ -1090,7 +1188,7 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
         found.retain(|f| !drop(f));
     }
     // a password hides the payload from every scanner: a classic way to deliver malware
-    if depth == 0 && ENCRYPTED.get() && (in_downloads || sys::from_internet(path)) {
+    if depth == 0 && ENCRYPTED.get() && (in_downloads || web) {
         found.push(finding("suspicious", "Encrypted archive (password-protected) from the internet", &shown));
     }
     Ok((entry, found))
@@ -1140,17 +1238,30 @@ impl Cache {
         let tx = self.0.begin_read().ok()?;
         let table = tx.open_table(FILES).ok()?;
         let value = table.get(path).ok()??;
-        serde_json::from_slice(value.value()).ok()
+        Entry::decode(value.value())
     }
 
     pub fn put(&self, batch: &[(String, Entry)]) {
         let Ok(tx) = self.0.begin_write() else { return };
         if let Ok(mut table) = tx.open_table(FILES) {
             for (p, e) in batch {
-                let _ = table.insert(p.as_str(), serde_json::to_vec(e).unwrap_or_default().as_slice());
+                if let Some(b) = e.encode() {
+                    let _ = table.insert(p.as_str(), b.as_slice());
+                }
             }
         }
         let _ = tx.commit();
+    }
+
+    /// After a full scan: forgets files that are gone and gives the freed space back to the disk.
+    pub fn tidy(&mut self) {
+        if let Ok(tx) = self.0.begin_write() {
+            if let Ok(mut table) = tx.open_table(FILES) {
+                let _ = table.retain(|path, _| Path::new(path).exists());
+            }
+            let _ = tx.commit();
+        }
+        let _ = self.0.compact(redb::CompactionMode::Maximum);
     }
 }
 
@@ -1204,9 +1315,12 @@ pub fn scan(paths: impl Iterator<Item = PathBuf> + Send, sigs: &Sigs, cache: Opt
                     }
                     let key = p.to_string_lossy().to_string();
                     let cached = cache.and_then(|c| c.get(&key));
+                    let before = cached.clone();
                     let in_dl = key.to_lowercase().starts_with(downloads.as_str());
                     if let Ok(r) = timed("file: total", || check_file(&p, sigs, &mut scanner, cached, in_dl, ignored, 0)) {
-                        if tx.send((p, key, r)).is_err() {
+                        // an unchanged entry is not written again: a repeat scan then writes nothing at all
+                        let dirty = before.as_ref() != Some(&r.0);
+                        if tx.send((p, key, r, dirty)).is_err() {
                             break;
                         }
                     }
@@ -1215,14 +1329,16 @@ pub fn scan(paths: impl Iterator<Item = PathBuf> + Send, sigs: &Sigs, cache: Opt
         }
         drop((path_rx, res_tx));
         let mut batch = Vec::new();
-        for (p, key, (entry, found)) in res_rx {
+        for (p, key, (entry, found), dirty) in res_rx {
             if stop.load(Relaxed) {
                 continue; // drain so workers can finish
             }
             let program = EXEC_EXT.contains(&ext_of(&key).as_str());
             on_file(&p, program.then_some(entry.sha1.as_str()));
             found.into_iter().for_each(&mut on_find);
-            batch.push((key, entry));
+            if dirty {
+                batch.push((key, entry));
+            }
             if batch.len() >= 512 {
                 cache.inspect(|c| c.put(&batch));
                 batch.clear();

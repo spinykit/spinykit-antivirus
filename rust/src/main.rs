@@ -304,7 +304,8 @@ impl App {
         if self.stop.load(Relaxed) {
             return self.js("done", &[json!(0), json!("stopped")]);
         }
-        let cache = Cache::open(&data_dir().join("cache.redb"));
+        let _ = std::fs::remove_file(data_dir().join("cache.redb")); // the JSON-era cache: over 1 GB after a full scan
+        let mut cache = Cache::open(&data_dir().join("scan.redb"));
         let ignored = store::load_ignore(&data_dir().join("ignore.json"));
         let mut flagged = HashSet::new();
         let got = std::cell::RefCell::new(vec![]); // findings, for Notifications when `auto`
@@ -334,6 +335,11 @@ impl App {
                 emit(f.kind, &f.name, &f.path);
             });
             persist.extend(t);
+        }
+        // a finished full scan saw every file: forget the ones that are gone and shrink the cache file
+        if what == "full" && !self.stop.load(Relaxed) && let Some(c) = &mut cache {
+            self.js("progress", &[json!(n), json!("Tidying the scan cache…")]);
+            c.tidy();
         }
         drop(cache);
         let hosts = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\drivers\etc\hosts");

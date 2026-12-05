@@ -458,9 +458,9 @@ fn mark_of_the_web_and_signature() {
     let d = tmp();
     let f = d.join("tool.exe");
     std::fs::write(&f, b"MZ unsigned").unwrap();
-    assert!(!sys::from_internet(&f));
+    assert!(!sys::motw(&f).0);
     std::fs::write(format!("{}:Zone.Identifier", f.display()), "[ZoneTransfer]\nZoneId=3\n").unwrap();
-    assert!(sys::from_internet(&f));
+    assert!(sys::motw(&f).0);
     assert!(!sys::is_signed(&f));
     let s = sigs(None);
     assert_eq!(run(&d, &s, None, &HashSet::new()), [t("suspicious", "Unsigned program from the internet", "tool.exe")]);
@@ -563,7 +563,7 @@ fn real_signatures_and_ram() {
         std::fs::create_dir_all(&copy.0).unwrap();
         for e in std::fs::read_dir(&real).unwrap().flatten() {
             let n = e.file_name().to_string_lossy().to_string();
-            if e.path().is_file() && !n.starts_with("body-") && n != "cache.redb" && !n.starts_with("inner-") {
+            if e.path().is_file() && !n.starts_with("body-") && n != "scan.redb" && !n.starts_with("inner-") {
                 std::fs::copy(e.path(), copy.join(&n)).unwrap();
             } else if n == "clamav" || n.starts_with("clam-") {
                 std::fs::create_dir_all(copy.join(&n)).unwrap();
@@ -1684,7 +1684,7 @@ fn download_address_from_mark_of_the_web() {
     let f = d.join("a.exe");
     std::fs::write(&f, b"x").unwrap();
     std::fs::write(format!("{}:Zone.Identifier", f.display()), "[ZoneTransfer]\nZoneId=3\nHostUrl=https://Evil.example/Payload.exe/\n").unwrap();
-    let url = crate::sys::download_url(&f).unwrap();
+    let url = crate::sys::motw(&f).1.unwrap();
     assert_eq!(crate::engine::normal_url(&url), "evil.example/payload.exe");
     assert_eq!(crate::engine::normal_url("http://evil.example/payload.exe"), "evil.example/payload.exe");
 }
@@ -1695,4 +1695,68 @@ fn app_version_compare() {
     assert!(crate::update::newer("v0.10.0", "0.9.9"));
     assert!(!crate::update::newer("v0.5.0", "0.5.0"));
     assert!(!crate::update::newer("v0.4.9", "0.5.0"));
+}
+
+#[test]
+fn cache_after_a_signature_update() {
+    let d = tmp();
+    let photo = [BAD, &[0u8; 8]].concat(); // not a type the rules read
+    std::fs::write(d.join("photo.jpg"), &photo).unwrap();
+    std::fs::write(d.join("tool.bin"), BAD).unwrap();
+    let cdir = tmp();
+    let cache = Cache::open(&cdir.join("c.redb")).unwrap();
+    let with = |ver: &str, bad: &[&[u8]]| {
+        let mut s = sigs(None);
+        s.known = Known::default();
+        bad.iter().for_each(|b| s.known.insert(&hex::encode(Sha256::digest(b)), "Listed"));
+        s.ver = ver.into();
+        s
+    };
+    assert_eq!(run(&d, &with("a|k", &[]), Some(&cache), &HashSet::new()), []);
+    // new hash list: the cached hash of the unread photo is checked against it
+    assert_eq!(run(&d, &with("b|k", &[&photo]), Some(&cache), &HashSet::new()), [t("threat", "Listed", "photo.jpg")]);
+    // tampered cached hashes show which files are read again after an update: the program is, the photo is not
+    for name in ["photo.jpg", "tool.bin"] {
+        let key = d.join(name).to_string_lossy().to_string();
+        let mut e = cache.get(&key).unwrap();
+        e.sha256 = "0".repeat(64);
+        cache.put(&[(key, e)]);
+    }
+    assert_eq!(run(&d, &with("c|k", &[&photo, BAD]), Some(&cache), &HashSet::new()), [t("threat", "Listed", "tool.bin")]);
+    // other checks in the code (the last part of the version): everything is read again
+    assert_eq!(run(&d, &with("c|k2", &[&photo, BAD]), Some(&cache), &HashSet::new()),
+               [t("threat", "Listed", "photo.jpg"), t("threat", "Listed", "tool.bin")]);
+}
+
+#[test]
+fn archive_members_are_cached_per_signature_version() {
+    let d = tmp();
+    std::fs::write(d.join("a.zip"), zip_bytes(&[("bad.bin", BAD)])).unwrap();
+    let cdir = tmp();
+    let cache = Cache::open(&cdir.join("c.redb")).unwrap();
+    let mut s = sigs(None);
+    assert_eq!(run(&d, &s, Some(&cache), &HashSet::new()), [t("threat", "Test-Bad", "a.zip > bad.bin")]);
+    let key = d.join("a.zip").to_string_lossy().to_string();
+    let mut e = cache.get(&key).unwrap();
+    assert_eq!(e.members.as_ref().unwrap().1.len(), 1);
+    e.members.as_mut().unwrap().1[0].1 = "From the cache".into();
+    cache.put(&[(key, e.clone())]);
+    assert_eq!(cache.get(&d.join("a.zip").to_string_lossy()), Some(e)); // the compact form keeps every field
+    assert_eq!(run(&d, &s, Some(&cache), &HashSet::new()), [t("threat", "From the cache", "a.zip > bad.bin")]);
+    s.ver = "v2".into(); // new signatures open the archive again
+    assert_eq!(run(&d, &s, Some(&cache), &HashSet::new()), [t("threat", "Test-Bad", "a.zip > bad.bin")]);
+}
+
+#[test]
+fn cache_tidy_forgets_missing_files() {
+    let d = tmp();
+    std::fs::write(d.join("a.txt"), b"one").unwrap();
+    std::fs::write(d.join("b.txt"), b"two").unwrap();
+    let cdir = tmp();
+    let mut cache = Cache::open(&cdir.join("c.redb")).unwrap();
+    run(&d, &sigs(None), Some(&cache), &HashSet::new());
+    std::fs::remove_file(d.join("b.txt")).unwrap();
+    cache.tidy();
+    assert!(cache.get(&d.join("a.txt").to_string_lossy()).is_some());
+    assert!(cache.get(&d.join("b.txt").to_string_lossy()).is_none());
 }
