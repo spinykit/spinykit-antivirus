@@ -1968,3 +1968,42 @@ fn malware_from_stdin() {
         println!("RESULT\t{name}\t{}\t{}", found.join("|"), weak.join("|"));
     }
 }
+
+/// Model training input: features of programs piped in like `malware_from_stdin` (kept in memory; only the
+/// feature numbers are printed). `cargo test --release features_from_stdin -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn features_from_stdin() {
+    use std::io::Read;
+    let mut input = std::io::stdin().lock();
+    let frame = |input: &mut dyn Read| -> Option<Vec<u8>> {
+        let mut len = [0u8; 4];
+        input.read_exact(&mut len).ok()?;
+        let mut b = vec![0u8; u32::from_le_bytes(len) as usize];
+        input.read_exact(&mut b).ok()?;
+        Some(b)
+    };
+    while let (Some(name), Some(data)) = (frame(&mut input), frame(&mut input)) {
+        let f = crate::model::features(&data);
+        println!("FEAT\t{}\t{}", String::from_utf8_lossy(&name), f.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+    }
+}
+
+/// Model training input: features of the clean programs under SPINY_SCAN (folders separated by ';').
+#[test]
+#[ignore]
+fn features_from_dirs() {
+    let dirs = std::env::var("SPINY_SCAN").expect("SPINY_SCAN");
+    for dir in dirs.split(';') {
+        for e in walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file()) {
+            let ext = engine::ext_of(&e.path().to_string_lossy());
+            if ![".exe", ".dll", ".sys", ".scr", ".cpl", ".ocx", ".pyd", ".node"].contains(&ext.as_str()) { continue }
+            if e.metadata().map_or(true, |m| m.len() > 64 << 20) { continue }
+            let Ok(data) = std::fs::read(e.path()) else { continue };
+            let f = crate::model::features(&data);
+            if !f.is_empty() {
+                println!("FEAT\t{}\t{}", e.path().display(), f.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+            }
+        }
+    }
+}

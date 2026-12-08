@@ -451,7 +451,7 @@ pub fn load_sigs(dir: &Path, deep: bool) -> Sigs {
     }
     let clam = Clam::open(&folder).ok();
     let ver = format!("{}|{}", meta["rules"].as_str().unwrap_or(""), if clam.is_some() { meta["clam"].as_str().unwrap_or("") } else { "" });
-    let ver = if !deep.is_empty() { ver + "|deep" } else { ver } + "|b3"; // b3: behaviour.yar + normalized-text rules version, bump on change // cached hits from a lighter scan don't count
+    let ver = if !deep.is_empty() { ver + "|deep" } else { ver } + "|b5"; // b5: behaviour.yar, normalized-text rules and program model version, bump on change // cached hits from a lighter scan don't count
     let (norm, member) = if deep.is_empty() { (None, None) } else { (load("text.yrx"), load("member.yrx")) };
     let changed = changed.into_inner();
     Sigs { known, rules, deep, norm, member, clam, ver, changed }
@@ -465,6 +465,19 @@ fn fresh_list_keeps_only_hashes_and_refuses_short_lists() {
     assert!(list.starts_with(&format!("{:064x}\n", 0)));
     assert!(fresh_list("<html>rate limited</html>").is_none());
     assert!(fresh_list(&csv[..csv.len() / 2]).is_none());
+}
+
+#[test]
+#[ignore] // network: downloads the real hourly list into a throwaway folder
+fn fresh_list_downloads_and_loads() {
+    let dir = std::env::temp_dir().join("spinykit-fresh-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(update_fresh(&dir), Ok(true));
+    assert_eq!(update_fresh(&dir), Ok(false));
+    let first = std::fs::read_to_string(dir.join("fresh.txt")).unwrap().lines().next().unwrap().to_string();
+    assert!(load_sigs(&dir, false).known.get(&first).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Asks CIRCL hashlookup about SHA-1 hashes (only hashes are sent). Returns {sha1: source that flags it}.

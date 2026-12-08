@@ -8,6 +8,7 @@ mod bundles;
 mod docs;
 mod engine;
 mod mail;
+mod model;
 mod script;
 mod store;
 mod sys;

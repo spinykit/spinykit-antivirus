@@ -357,10 +357,10 @@ fn timed<T>(stage: &'static str, f: impl FnOnce() -> T) -> T {
 // --- PE traits ------------------------------------------------------------------
 
 /// (name, raw size, raw bytes, characteristics, virtual address, virtual size) of a PE section.
-type Section<'a> = (String, u32, &'a [u8], u32, u32, u32);
+pub(crate) type Section<'a> = (String, u32, &'a [u8], u32, u32, u32);
 
 /// A Windows PE file's sections; empty for anything else.
-fn pe_sections(data: &[u8]) -> Vec<Section<'_>> {
+pub(crate) fn pe_sections(data: &[u8]) -> Vec<Section<'_>> {
     let u16at = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
     let u32at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
     if !data.starts_with(b"MZ") || data.len() < 0x40 {
@@ -386,7 +386,7 @@ fn pe_sections(data: &[u8]) -> Vec<Section<'_>> {
     out
 }
 
-fn entropy(b: &[u8]) -> f64 {
+pub(crate) fn entropy(b: &[u8]) -> f64 {
     let mut counts = [0usize; 256];
     b.iter().for_each(|&x| counts[x as usize] += 1);
     let n = b.len() as f64;
@@ -408,9 +408,58 @@ fn pe_flags(sections: &[Section]) -> Vec<&'static str> {
     out
 }
 
+/// Data directory `i` of a PE file as (RVA, size), and RVA -> file offset; None for anything else.
+pub(crate) fn pe_dir(data: &[u8], i: usize) -> Option<(u32, u32)> {
+    let u16at = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let opt = u32at(0x3C)? as usize + 24;
+    let pe64 = u16at(opt)? == 0x20b;
+    let ndirs = u32at(opt + if pe64 { 108 } else { 92 })? as usize;
+    let dirs = opt + if pe64 { 112 } else { 96 };
+    (i < ndirs).then(|| Some((u32at(dirs + 8 * i)?, u32at(dirs + 8 * i + 4)?))).flatten().filter(|d| d.0 != 0)
+}
+
+fn pe_rva(data: &[u8], sections: &[Section], r: u32) -> Option<usize> {
+    let s = sections.iter().find(|s| r >= s.4 && r < s.4.saturating_add(s.5.max(s.1)))?;
+    Some(s.2.as_ptr() as usize - data.as_ptr() as usize + (r - s.4) as usize).filter(|&o| o < data.len())
+}
+
+/// Imported functions as "dll!function" (lowercase; "dll!#n" for imports by number).
+pub(crate) fn pe_imports(data: &[u8], sections: &[Section]) -> Vec<String> {
+    let u32at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let u64at = |o: usize| data.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+    let cstr = |o: usize| data.get(o..).map(|b| String::from_utf8_lossy(&b[..b.iter().take(256).position(|&c| c == 0).unwrap_or(b.len().min(256))]).to_lowercase());
+    let pe64 = u32at(0x3C).and_then(|o| data.get(o as usize + 24..o as usize + 26)) == Some(&[0x0b, 0x02]);
+    let rva = |r: u32| pe_rva(data, sections, r);
+    let mut out = vec![];
+    let Some(mut d) = pe_dir(data, 1).and_then(|(r, _)| rva(r)) else { return out };
+    for _ in 0..512 {
+        let (Some(oft), Some(name), Some(ft)) = (u32at(d), u32at(d + 12), u32at(d + 16)) else { break };
+        if name == 0 {
+            break;
+        }
+        d += 20;
+        let dll = rva(name).and_then(cstr).unwrap_or_default();
+        let Some(mut t) = rva(if oft != 0 { oft } else { ft }) else { continue };
+        for _ in 0..8192 {
+            let v = if pe64 { u64at(t) } else { u32at(t).map(u64::from) }.unwrap_or(0);
+            if v == 0 {
+                break;
+            }
+            out.push(if v >> if pe64 { 63 } else { 31 } == 0 {
+                format!("{dll}!{}", rva(v as u32 + 2).and_then(cstr).unwrap_or_default())
+            } else {
+                format!("{dll}!#{}", v & 0xffff)
+            });
+            t += if pe64 { 8 } else { 4 };
+        }
+    }
+    out
+}
+
 /// Weak signs of a packed, crypted or hand-built program, with weights. Each alone is common in normal software;
 /// together they are not (see pe_score_noise for the calibration on signed programs).
-fn pe_anomalies(data: &[u8], sections: &[Section]) -> Vec<(u32, &'static str)> {
+pub(crate) fn pe_anomalies(data: &[u8], sections: &[Section]) -> Vec<(u32, &'static str)> {
     let mut out = vec![];
     if sections.is_empty() {
         return out;
@@ -430,28 +479,8 @@ fn pe_anomalies(data: &[u8], sections: &[Section]) -> Vec<(u32, &'static str)> {
     let clr = dir(14).is_some();
 
     // imports: packers keep only LoadLibrary/GetProcAddress and resolve the rest at run time
-    let (mut n, mut gpa) = (0, false);
-    if let Some(mut d) = dir(1).and_then(|(r, _)| rva(r)) {
-        for _ in 0..512 {
-            let (Some(oft), Some(name), Some(ft)) = (u32at(d), u32at(d + 12), u32at(d + 16)) else { break };
-            if name == 0 {
-                break;
-            }
-            d += 20;
-            let Some(mut t) = rva(if oft != 0 { oft } else { ft }) else { continue };
-            for _ in 0..8192 {
-                let v = if pe64 { u64at(t) } else { u32at(t).map(u64::from) }.unwrap_or(0);
-                if v == 0 {
-                    break;
-                }
-                n += 1;
-                if v >> if pe64 { 63 } else { 31 } == 0 {
-                    gpa |= rva(v as u32 + 2).is_some_and(|p| data[p..].starts_with(b"GetProcAddress\0"));
-                }
-                t += if pe64 { 8 } else { 4 };
-            }
-        }
-    }
+    let imports = pe_imports(data, sections);
+    let (n, gpa) = (imports.len(), imports.iter().any(|i| i.ends_with("!getprocaddress")));
     let ep = u32at(opt + 16).unwrap_or(0);
     if !clr && ep != 0 {
         if n == 0 {
@@ -560,6 +589,7 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
             .map(|h| format!("{h} (inside UPX-packed code)")).collect::<Vec<_>>());
     }
     hits.extend(pe_score(data, &sections).map(|f| format!("~{f}")));
+    hits.extend(timed("program model", || crate::model::verdict(data, &sections)));
     // .pyc: PyInstaller's scripts and modules (marshalled code keeps its strings as they are)
     // big .js is usually an app bundle; a big .vbs/.bat/.hta/.ps1 is a dropper padded past scanners' size limits
     let small_or_padded = data.len() <= 4 << 20 || !matches!(ext, ".js" | ".pyc");
@@ -1230,8 +1260,11 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     // and weak signals ("Suspicious YARA", low-score Forge rules) on a signed file in Program Files/Windows are
     // the publisher's own code (Office's signed vNextDiag.ps1 decodes Base64)
     // (and the same runtimes cached signed in C:\Windows\Installer's $PatchCache$)
-    let drop = |f: &Finding| (f.path != shown && f.name.starts_with("ClamAV: PUA."))
+    // the trained model judges unknown programs: a valid signature (on the file or its package) outranks it
+    let drop = |f: &Finding| (f.path != shown && f.name.starts_with("ClamAV: PUA.")) || f.name.starts_with(crate::model::VERDICT)
         || (f.path == shown && list_kind == "suspicious" && (f.name.starts_with("Suspicious ") || f.name.starts_with("ClamAV: PUA.")));
+    // admin-installed programs (Program Files, Windows) include unsigned uninstallers the model mistakes for droppers
+    found.retain(|f| !(list_kind == "suspicious" && f.name.starts_with(crate::model::VERDICT)));
     if depth == 0 && found.iter().any(drop) && sys::is_signed(path) {
         found.retain(|f| !drop(f));
     }
