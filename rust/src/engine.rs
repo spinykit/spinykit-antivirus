@@ -564,7 +564,10 @@ fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Scanners) -> V
     // big .js is usually an app bundle; a big .vbs/.bat/.hta/.ps1 is a dropper padded past scanners' size limits
     let small_or_padded = data.len() <= 4 << 20 || !matches!(ext, ".js" | ".pyc");
     if (crate::script::SCRIPT_EXT.contains(&ext) || ext == ".pyc") && small_or_padded {
-        let payloads = timed("script payloads", || crate::script::payloads(data));
+        let mut payloads = timed("script payloads", || crate::script::payloads(data));
+        if matches!(ext, ".bat" | ".cmd") {
+            payloads.push(timed("batch expand", || crate::script::batch_expand(data)));
+        }
         hits.extend(timed("script checks", || crate::script::check_with(data, &payloads)));
         hits.extend(crate::script::tricks(data, ext));
         // one YARA pass over all payloads: minified JS has hundreds of strings that merely look like base64
@@ -702,6 +705,8 @@ fn scan_bytes(data: &[u8], ext: &str, shown: &str, sigs: &Sigs, scanner: &mut Sc
     if crate::mail::is_mail(data, ext) {
         return scan_mail(data, shown, sigs, scanner, depth);
     }
+    // a .docx renamed .doc (or .xlsx renamed .xls): Office opens it by its content, so must we
+    let ext = if data.starts_with(b"PK\x03\x04") && matches!(ext, ".doc" | ".dot" | ".xls" | ".xlt" | ".ppt" | ".pps" | ".rtf") { ".docx" } else { ext };
     if ARCHIVE_EXT.contains(&ext) || OFFICE_X.contains(&ext) {
         return scan_zip(Cursor::new(data), shown, ext, sigs, scanner, depth);
     }
@@ -784,6 +789,11 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         if rels.iter().any(|n| crate::docs::loads_remote_content(&read(n))) {
             found.push(finding("suspicious", "Office file loads content from the internet when opened", shown_base));
         }
+    }
+    // malicious mail: a zip holding nothing but a script or shortcut named like a document (awb_shipping_documents.js)
+    let files: Vec<String> = z.file_names().flatten().filter(|n| !n.ends_with('/')).map(|n| ext_of(&n)).collect();
+    if !OFFICE_X.contains(&ext) && (1..=3).contains(&files.len()) && files.iter().all(|e| crate::script::SCRIPT_EXT.contains(&e.as_str()) && e != ".ps1") {
+        found.push(finding("suspicious", "Archive holds only a script", shown_base));
     }
     for i in 0..z.len() {
         if z.by_index_raw(i).is_ok_and(|m| m.encrypted()) {

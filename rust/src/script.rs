@@ -91,6 +91,73 @@ fn deobfuscate(t: &str) -> String {
     String::from_utf8(keep).unwrap_or(out)
 }
 
+/// A batch file as cmd would run it: `set` lines replayed in order and %name% / %name:~start,len% expanded
+/// (undefined names are empty in a batch file). Puts back commands that crypters split over many variables or
+/// spell one picked letter at a time.
+pub fn batch_expand(data: &[u8]) -> Vec<u8> {
+    const ENV: &[&str] = &["temp", "tmp", "appdata", "localappdata", "userprofile", "systemroot", "windir", "programdata",
+        "public", "comspec", "username", "random", "path", "programfiles", "cd", "date", "time", "systemdrive", "homedrive"];
+    let src: String = data.iter().take(8 << 20).filter(|&&b| b != 0).map(|&b| b as char).collect();
+    let mut vars: std::collections::HashMap<String, Vec<char>> = std::collections::HashMap::new();
+    let mut out = String::new();
+    for line in src.lines() {
+        let c: Vec<char> = line.chars().collect();
+        let (mut i, mut l) = (0, String::new());
+        while i < c.len() {
+            if c[i] != '%' {
+                l.push(c[i]);
+                i += 1;
+                continue;
+            }
+            match c.get(i + 1) {
+                Some('%') => { l.push('%'); i += 2; continue }
+                Some(d) if d.is_ascii_digit() || *d == '~' || *d == '*' => { l.push('%'); l.push(*d); i += 2; continue }
+                _ => {}
+            }
+            let Some(end) = c[i + 1..].iter().take(80).position(|&x| x == '%').map(|p| i + 1 + p) else { l.push('%'); i += 1; continue };
+            let token: String = c[i + 1..end].iter().collect::<String>().to_lowercase();
+            if token.is_empty() || token.contains(char::is_whitespace) {
+                l.push('%');
+                i += 1;
+                continue;
+            }
+            let (name, pick) = match token.split_once(":~") {
+                Some((n, r)) => (n.to_string(), Some(r.to_string())),
+                None => (token, None),
+            };
+            match (vars.get(&name), pick) {
+                (Some(v), None) => l.extend(v.iter()),
+                (Some(v), Some(r)) => {
+                    let mut p = r.split(',').map(|x| x.trim().parse::<usize>().ok());
+                    if let Some(Some(start)) = p.next() {
+                        let len = p.next().flatten().unwrap_or(v.len());
+                        l.extend(v.iter().skip(start).take(len));
+                    }
+                }
+                (None, _) if ENV.contains(&name.as_str()) => { l.push('%'); l.push_str(&name); l.push('%') }
+                (None, _) => {}
+            }
+            i = end + 1;
+        }
+        // set NAME=value / set "NAME=value" at the start of a command (not set /a or set /p)
+        let cmd = l.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '@' || ch == '(');
+        if cmd.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("set ")) && !cmd[4..].trim_start().starts_with('/') {
+            let body = cmd[4..].trim_start();
+            let quoted = body.starts_with('"');
+            let body = if quoted { body[1..].rsplit_once('"').map_or(&body[1..], |(b, _)| b) } else { body };
+            if let Some((n, v)) = body.split_once('=') {
+                vars.insert(n.trim().to_lowercase(), v.chars().collect());
+            }
+        }
+        out.push_str(&l);
+        out.push('\n');
+        if out.len() > 16 << 20 {
+            break;
+        }
+    }
+    out.into_bytes()
+}
+
 /// What VBScript, HTA and batch crypters leave behind and hand-written scripts do not.
 pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
     let raw: String = data.iter().filter(|&&b| b != 0).map(|&b| b as char).collect();
@@ -134,7 +201,11 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
                 n >= 3 && b.get(i + 1 + n) == Some(&b'%') && b.get(i + 2 + n).is_some_and(|c| c.is_ascii_alphanumeric())
             }
         }).count();
-        generated = chopped >= 100;
+        // a UTF-16 byte-order mark (raw or re-encoded as UTF-8) makes editors show gibberish; cmd skips it and runs the rest
+        let bom = data.starts_with(&[0xff, 0xfe]) || data.starts_with(&[0xc3, 0xbf, 0xc3, 0xbe]);
+        // %alphabet:~12,1% one letter at a time
+        let picked = t.matches(":~").count();
+        generated = chopped >= 100 || bom || picked >= 60;
     }
     let mut out = vec![];
     if runs_decoded {
