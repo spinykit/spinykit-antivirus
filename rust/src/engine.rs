@@ -1229,8 +1229,9 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     // signed package, "potentially unwanted" members are the publisher's choice, not an attack
     // and weak signals ("Suspicious YARA", low-score Forge rules) on a signed file in Program Files/Windows are
     // the publisher's own code (Office's signed vNextDiag.ps1 decodes Base64)
+    // (and the same runtimes cached signed in C:\Windows\Installer's $PatchCache$)
     let drop = |f: &Finding| (f.path != shown && f.name.starts_with("ClamAV: PUA."))
-        || (f.path == shown && list_kind == "suspicious" && f.name.starts_with("Suspicious "));
+        || (f.path == shown && list_kind == "suspicious" && (f.name.starts_with("Suspicious ") || f.name.starts_with("ClamAV: PUA.")));
     if depth == 0 && found.iter().any(drop) && sys::is_signed(path) {
         found.retain(|f| !drop(f));
     }
