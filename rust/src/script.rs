@@ -205,7 +205,15 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
             (2..=5).contains(&digits) && word.chars().filter(char::is_ascii_uppercase).count() >= 2
                 && word.starts_with(|c: char| c.is_ascii_uppercase()) && word.chars().all(|c| c.is_ascii_alphabetic())
         }).count();
-        generated = (made >= 15 && made * 10 >= names.len() * 7)
+        // CReaTeObjECT, opEN, FaLSe: keywords in random case, which only a generator writes
+        let low = raw.to_ascii_lowercase();
+        let random_case = ["createobject", "wscript.shell", "open", "send", "false", "true", "run", "responsetext"].iter()
+            .flat_map(|k| low.match_indices(k).map(|(i, _)| &raw[i..i + k.len()]).collect::<Vec<_>>())
+            .filter(|w| {
+                let canonical = |s: &str| ["CreateObject", "WScript.Shell", "Open", "Send", "False", "True", "Run", "ResponseText"].contains(&s);
+                *w != w.to_ascii_lowercase() && *w != w.to_ascii_uppercase() && !canonical(w)
+            }).count();
+        generated = (made >= 15 && made * 10 >= names.len() * 7) || random_case >= 5
             || t.contains("string[\"fromcharcode\"]") || t.contains("string['fromcharcode']");
     }
     if matches!(ext, ".bat" | ".cmd") {

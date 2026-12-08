@@ -590,6 +590,13 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
         hits.extend(crate::docs::check_pdf(data, &parts));
     } else {
         hits.extend(timed("docs checks", || crate::docs::check(data)));
+        // an installer's custom actions (PowerShell lines, inline VBScript) sit in its string table
+        if matches!(ext, ".msi" | ".msp") {
+            for (_, pool) in crate::docs::ole_streams(data).into_iter().filter(|s| s.0.ends_with("_StringData")) {
+                hits.extend(crate::script::check(&pool));
+                hits.extend(crate::script::tricks(&pool, ".vbs"));
+            }
+        }
     }
     let mut seen = HashSet::new();
     hits.retain(|h| seen.insert(h.clone()));
