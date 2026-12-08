@@ -193,7 +193,9 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         }).count();
         // "Execute" & "Global": the keyword itself split so no scanner sees it
         let split_execute = t.contains("\"execute\" & \"global\"") || t.contains("\"execute\"&\"global\"");
-        runs_decoded = (execute && (chr_math || reversed || built >= 15)) || chr_xor || hidden_object || reversed || split_execute;
+        // reads its own file and executes what it decodes from it (the payload hides in comments or after the code)
+        let reads_itself = t.contains("scriptfullname") && t.contains("scripting.filesystemobject");
+        runs_decoded = (execute && (chr_math || reversed || built >= 15 || reads_itself)) || chr_xor || hidden_object || reversed || split_execute;
         // crypter-made names: Dim TempTarget4049, FlatQueue9477 — every one CamelCase words plus digits
         let names: Vec<&str> = raw.lines().map(str::trim_start).filter(|l| l.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("dim ")))
             .flat_map(|l| l[4..].split(',')).map(|n| n.trim().split('(').next().unwrap_or("")).filter(|n| !n.is_empty()).collect();

@@ -1863,6 +1863,9 @@ fn crypter_tricks_in_vbs_hta_bat_are_flagged() {
     let built: String = (0..20).map(|i| format!("Molecularist = Molecularist & \"part {i}; $h='iex';\"\n")).collect();
     assert!(decoded(&format!("{built}Set s = CreateObject(\"WScript.Shell\")\nexecute Exaristate\n"), ".vbs"));
     assert!(!decoded(&built, ".vbs")); // building text alone is what report scripts do
+    assert!(decoded("Set o = CreateObject(\"Scripting.FileSystemObject\")\nn = WScript.ScriptFullName\nx = Decode(o.OpenTextFile(n).ReadAll)\nExecute x\n", ".vbs"));
+    // an installer script that only knows where it lives runs nothing it decodes
+    assert!(!decoded("Set o = CreateObject(\"Scripting.FileSystemObject\")\nd = o.GetParentFolderName(WScript.ScriptFullName)\nSet s = CreateObject(\"WScript.Shell\")\ns.Run d & \"\\setup.exe\"\n", ".vbs"));
     assert!(decoded("Dim c : c = \"Execute\" & \"Global\"\nExecute c & \" rackIndex97\"\n", ".vbs"));
     let hit = |c: &str, what: &str| crate::script::check(c.as_bytes()).iter().any(|h| h.contains(what));
     assert!(hit("$hulemenneske='iex'; .$hulemenneske ($x)", "Invoke-Expression in a variable"));
