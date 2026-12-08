@@ -1200,7 +1200,9 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     // The community hash list has a few false positives (unsigned open-source tools). A file in an admin-only
     // folder that only this list flags is shown as suspicious; ClamAV hash and YARA hits still count as threats.
     let list_kind = if depth == 0 && in_protected_dir(&shown) { "suspicious" } else { "threat" };
-    let mut found: Vec<Finding> = sigs.known.get(&entry.sha256).map(|n| finding(list_kind, n, &shown)).into_iter().collect();
+    // same for package-manager folders: the list catches popular libraries that phishing pages bundle (html2canvas)
+    let hash_kind = if depth == 0 && in_package_dir(&shown) { "suspicious" } else { list_kind };
+    let mut found: Vec<Finding> = sigs.known.get(&entry.sha256).map(|n| finding(hash_kind, n, &shown)).into_iter().collect();
     let trusted = sigs.clam.as_ref().is_some_and(|c| c.trusted(&entry.sha256, &entry.md5));
     if let (Some(clam), false) = (&sigs.clam, trusted) {
         found.extend(clam.lookup(&entry.sha256, &entry.md5).into_iter().map(|n| finding(clam_kind(&n), format!("ClamAV: {n}"), &shown)));

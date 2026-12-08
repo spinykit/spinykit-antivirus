@@ -220,6 +220,12 @@ pub fn check_pdf(data: &[u8], parts: &Pdf) -> Vec<String> {
     if hidden_link(data) || hidden_link(&parts.inflated) {
         out.push("Suspicious document: PDF hides a link's address".into());
     }
+    // a phishing lure: one page that is only a picture (a fake "view document" button) with a web link, no text
+    let names = |key: &[u8]| [data, &parts.inflated[..]].iter().map(|d| d.windows(key.len() + 1)
+        .filter(|w| w.starts_with(key) && !w[key.len()].is_ascii_alphanumeric()).count()).sum::<usize>();
+    if names(b"/Page") == 1 && names(b"/Image") > 0 && names(b"/URI") > 0 && names(b"/Font") == 0 {
+        out.push("Suspicious document: PDF is only a picture with a web link (phishing lure)".into());
+    }
     out
 }
 
@@ -938,6 +944,11 @@ pub mod tests {
         assert!(check(b"%PDF-1.4\n<</OpenAction[3 0 R/Fit]>>stream\n/JS /JavaScript endstream<</Type/EmbeddedFile/F(data.json)>>").is_empty());
         assert_eq!(check(b"%PDF-1.4\n<</A<</S/URI/URI(https\\072\\057\\057x.example\\057a.php)>>>>"), ["Suspicious document: PDF hides a link's address"]);
         assert!(check(b"%PDF-1.4\n<</A<</S/URI/URI(https://example.com/a\\(1\\).pdf)>>>>").is_empty());
+        // one page that is only a picture with a link: a phishing lure; with text (a font) or more pages it is a document
+        let lure = b"%PDF-1.4\n<</Type/Pages/Kids[3 0 R]>>3 0 obj<</Type /Page/Resources<</XObject<</Im0 5 0 R>>>>/Annots[<</Subtype/Link/A<</S/URI/URI(https://x.example/view)>>>>]>>5 0 obj<</Subtype/Image/Width 800>>";
+        assert_eq!(check(lure), ["Suspicious document: PDF is only a picture with a web link (phishing lure)"]);
+        assert!(check(&[&lure[..], b"<</Font<</F1 7 0 R>>>>"].concat()).is_empty());
+        assert!(check(&[&lure[..], b"8 0 obj<</Type/Page>>"].concat()).is_empty());
     }
 
     #[test]

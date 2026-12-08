@@ -73,6 +73,15 @@ fn hash_match_in_subfolder_only() {
 }
 
 #[test]
+fn hash_list_match_in_a_package_folder_is_only_suspicious() {
+    // the community list includes libraries phishing pages bundle; a package manager put this one there
+    let d = tmp();
+    std::fs::create_dir_all(d.join("node_modules/lib")).unwrap();
+    std::fs::write(d.join("node_modules/lib/x.min.js"), BAD).unwrap();
+    assert_eq!(run(&d, &sigs(None), None, &HashSet::new()), [t("suspicious", "Test-Bad", "node_modules/lib/x.min.js")]);
+}
+
+#[test]
 fn zip_member_and_nested_zip() {
     let d = tmp();
     std::fs::write(d.join("pack.zip"), zip_bytes(&[("inner/bad.bin", BAD), ("fine.txt", b"ok")])).unwrap();
