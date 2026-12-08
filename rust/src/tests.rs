@@ -1859,8 +1859,17 @@ fn crypter_tricks_in_vbs_hta_bat_are_flagged() {
     assert!(made("<html><script>var f=String[\"fromC\"+\"harCode\"];var s=\"118097114\";</script>", ".hta"));
     let chopped: String = (0..60).map(|i| format!("set \"a{i}=el%hxy4o%3%rozw%2\"\n")).collect();
     assert!(made(&chopped, ".bat"));
+    // GuLoader/Remcos 2026: PowerShell assembled line by line, then a plain `execute`
+    let built: String = (0..20).map(|i| format!("Molecularist = Molecularist & \"part {i}; $h='iex';\"\n")).collect();
+    assert!(decoded(&format!("{built}Set s = CreateObject(\"WScript.Shell\")\nexecute Exaristate\n"), ".vbs"));
+    assert!(!decoded(&built, ".vbs")); // building text alone is what report scripts do
+    assert!(decoded("Dim c : c = \"Execute\" & \"Global\"\nExecute c & \" rackIndex97\"\n", ".vbs"));
+    let hit = |c: &str, what: &str| crate::script::check(c.as_bytes()).iter().any(|h| h.contains(what));
+    assert!(hit("$hulemenneske='iex'; .$hulemenneske ($x)", "Invoke-Expression in a variable"));
+    assert!(hit("cfx.Run \"cmd.exe /c type nul > \"\"\" & WScript.ScriptFullName & \":Zone.Identifier\"\" 2>nul\", 0", "downloaded-from-internet mark"));
+    assert!(hit("Set d = CreateObject(\"msxml2.DOMDocument.3.0\")\ne.dataType = \"bin.base64\"\nSet s = CreateObject(\"ADODB.Stream\")", "hidden in base64"));
     // hand-written scripts stay quiet
-    let admin = "Set fso = CreateObject(\"Scripting.FileSystemObject\")\nExecuteGlobal fso.OpenTextFile(\"lib.vbs\").ReadAll\n\
+    let admin ="Set fso = CreateObject(\"Scripting.FileSystemObject\")\nExecuteGlobal fso.OpenTextFile(\"lib.vbs\").ReadAll\n\
         Dim strName, objShell, i\nSet objShell = CreateObject(\"WScript.Shell\")\nobjShell.Run \"notepad.exe\", 1\nc = Chr(65)\n";
     assert!(tricks(admin.as_bytes(), ".vbs").is_empty(), "{:?}", tricks(admin.as_bytes(), ".vbs"));
     let build: String = (0..200).map(|i| format!("copy \"%SRC%\\file{i}.dll\" \"%OUT%\\bin\\\"\nset PATH=%PATH%;%ROOT%\\tools\n")).collect();

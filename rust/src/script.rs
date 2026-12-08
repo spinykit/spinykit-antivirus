@@ -41,6 +41,13 @@ const RULES: &[(&str, bool, &[&str])] = &[
     ("Downloads and runs code", false, &["curl", " -o ", ".exe", "start "]),
     // the classic VBScript downloader: fetch, save, run
     ("Downloads and runs code", false, &["xmlhttp", "adodb.stream", ".run"]),
+    // $a='iex'; .$a(...): Invoke-Expression kept in a variable so no scanner sees it called
+    ("Hides Invoke-Expression in a variable", false, &["='iex'"]),
+    ("Hides Invoke-Expression in a variable", false, &["= 'iex'"]),
+    // `type nul > x:Zone.Identifier` wipes the downloaded-from-internet mark so Windows stops warning
+    ("Removes the downloaded-from-internet mark", false, &[":zone.identifier", "type nul"]),
+    // msxml's bin.base64 decoder + ADODB.Stream: a program hidden as text, written back to disk
+    ("Writes a file hidden in base64", false, &["bin.base64", "adodb.stream"]),
     // hands-on intruders sweep disks for password vaults and SSH/RDP manager files before taking them
     ("Hunts for saved passwords and keys", false, &["*.kdbx"]),
     ("Hunts for saved passwords and keys", false, &["*.ppk"]),
@@ -179,7 +186,14 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
             name > 0 && rest[name..].starts_with('(')
         });
         let reversed = t.contains("strreverse(") && t.contains(".run");
-        runs_decoded = (execute && (chr_math || reversed)) || chr_xor || hidden_object || reversed;
+        // x = x & "...": a script assembled line by line (GuLoader/Remcos build their PowerShell this way)
+        let built = lines.iter().filter(|l| {
+            let Some((name, rest)) = l.split_once(" = ") else { return false };
+            !name.is_empty() && !name.contains(' ') && [" & \"", " + \""].iter().any(|g| rest.starts_with(&format!("{name}{g}")))
+        }).count();
+        // "Execute" & "Global": the keyword itself split so no scanner sees it
+        let split_execute = t.contains("\"execute\" & \"global\"") || t.contains("\"execute\"&\"global\"");
+        runs_decoded = (execute && (chr_math || reversed || built >= 15)) || chr_xor || hidden_object || reversed || split_execute;
         // crypter-made names: Dim TempTarget4049, FlatQueue9477 — every one CamelCase words plus digits
         let names: Vec<&str> = raw.lines().map(str::trim_start).filter(|l| l.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("dim ")))
             .flat_map(|l| l[4..].split(',')).map(|n| n.trim().split('(').next().unwrap_or("")).filter(|n| !n.is_empty()).collect();
