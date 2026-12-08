@@ -1957,6 +1957,10 @@ fn malware_from_stdin() {
     while let (Some(name), Some(data)) = (frame(&mut input), frame(&mut input)) {
         let name = String::from_utf8_lossy(&name).into_owned();
         let found: Vec<String> = engine::check_bytes(&data, &name, &s, &mut sc).into_iter().map(|f| format!("{}:{}", f.kind, f.name)).collect();
-        println!("RESULT\t{name}\t{}", found.join("|"));
+        // what an unsigned program downloaded from the internet would add (no file here, so no download mark)
+        let weak: Vec<String> = if data.starts_with(b"MZ") {
+            engine::engine_hits(&data, &engine::ext_of(&name), &s, &mut sc).into_iter().filter_map(|h| h.strip_prefix('~').map(String::from)).collect()
+        } else { vec![] };
+        println!("RESULT\t{name}\t{}\t{}", found.join("|"), weak.join("|"));
     }
 }

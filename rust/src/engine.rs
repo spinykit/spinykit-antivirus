@@ -538,7 +538,7 @@ fn pe_score(data: &[u8], sections: &[Section]) -> Option<String> {
 
 /// Content checks that depend only on the bytes, so they can be cached: YARA, ClamAV PE-section hashes and
 /// static PE traits (stored with a "~" prefix; whether they matter depends on where the file came from).
-fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Scanners) -> Vec<String> {
+pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Scanners) -> Vec<String> {
     let mut hits: Vec<String> = if wants_yara(ext, data) {
         yara_names(scanner, data)
     } else {
