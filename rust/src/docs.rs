@@ -213,10 +213,32 @@ pub fn check_pdf(data: &[u8], parts: &Pdf) -> Vec<String> {
     if embedded && (mz || named || names_program(data, false)) {
         out.push("Suspicious document: PDF carries a program".into());
     }
+    // a link spelled in octal escapes (https\072\057\057...): no PDF writer needs that, phishing kits use it to hide
+    let hidden_link = |d: &[u8]| d.windows(4).enumerate().filter(|(_, w)| *w == b"/URI").any(|(i, _)| {
+        d[i..(i + 300).min(d.len())].windows(4).any(|w| w == b"\\072" || w == b"\\057")
+    });
+    if hidden_link(data) || hidden_link(&parts.inflated) {
+        out.push("Suspicious document: PDF hides a link's address".into());
+    }
     out
 }
 
-// --- Windows shortcuts (.lnk) ------------------------------------------------------------
+/// An OOXML relationships part (.rels) that makes Office fetch a template, object or document from the internet on
+/// open: how SideWinder-style lures get their exploit in. Templates (.dotx) on a company server are normal,
+/// anything else fetched this way is not.
+pub fn loads_remote_content(rels: &[u8]) -> bool {
+    let t = String::from_utf8_lossy(rels);
+    let attr = |r: &str, k: &str| r.split(&format!("{k}=\"")).nth(1).and_then(|v| v.split('"').next()).map(str::to_lowercase);
+    t.split("<Relationship ").skip(1).any(|r| {
+        let (Some(kind), Some(target)) = (attr(r, "Type"), attr(r, "Target")) else { return false };
+        let fetched = ["/attachedtemplate", "/oleobject", "/afchunk", "/subdocument", "/frame"].iter().any(|k| kind.ends_with(k));
+        let path = target.split(['?', '#']).next().unwrap_or("");
+        let template = [".dotx", ".dotm", ".dot", ".xltx", ".potx"].iter().any(|e| path.ends_with(e));
+        r.contains("TargetMode=\"External\"") && fetched && (target.starts_with("http") || target.starts_with("\\\\")) && !template
+    })
+}
+
+// --- Windows shortcuts (.lnk)------------------------------------------------------------
 
 const LNK: &[u8] = b"\x4c\0\0\0\x01\x14\x02\0\0\0\0\0\xc0\0\0\0\0\0\0\x46";
 const HOSTS: &[&str] = &["powershell", "pwsh", "cmd.exe", "mshta", "rundll32", "wscript", "cscript", "regsvr32", "certutil", "bitsadmin", "conhost"];
@@ -684,6 +706,18 @@ pub fn is_ole(data: &[u8]) -> bool {
     data.starts_with(OLE)
 }
 
+const EQUATION_CLSID: [u8; 16] = [0x02, 0xce, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+
+/// An Equation Editor 3.0 object whose data is not where a real equation keeps it: the exploit kits put the overflow
+/// in an Ole10Native stream (often in random case). Real equations (old documents) have an "Equation Native" stream.
+fn equation_exploit(data: &[u8]) -> bool {
+    let u32at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    let shift = data.get(0x1e).copied().unwrap_or(0) as usize;
+    let root = (9..=12).contains(&shift).then(|| u32at(0x30)).flatten().and_then(|d| (d + 1).checked_mul(1 << shift));
+    root.and_then(|at| data.get(at + 80..at + 96)) == Some(&EQUATION_CLSID[..])
+        && !ole_streams(data).iter().any(|s| s.0.eq_ignore_ascii_case("equation native"))
+}
+
 /// A stream name: MSI tables store theirs packed two characters per UTF-16 unit (0x3800..0x4840).
 fn ole_name(units: &[u16]) -> String {
     const T: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._";
@@ -828,6 +862,8 @@ pub fn check(data: &[u8]) -> Vec<String> {
         check_pdf(data, &pdf_parts(data))
     } else if data.starts_with(LNK) {
         lnk(data)
+    } else if data.starts_with(OLE) && equation_exploit(data) {
+        vec!["Document: Equation Editor exploit object (CVE-2017-11882 / CVE-2018-0802)".into()]
     } else if data.starts_with(OLE) {
         let xlm: Vec<String> = ole_streams(data).iter().filter(|s| s.0 == "Workbook" || s.0 == "Book").flat_map(|s| xls_xlm(&s.1)).collect();
         if !xlm.is_empty() {
@@ -900,6 +936,8 @@ pub mod tests {
                    ["Suspicious document: PDF carries a program"]);
         // a normal PDF: OpenAction for the first view, JavaScript-looking bytes only inside a stream, a .json attachment
         assert!(check(b"%PDF-1.4\n<</OpenAction[3 0 R/Fit]>>stream\n/JS /JavaScript endstream<</Type/EmbeddedFile/F(data.json)>>").is_empty());
+        assert_eq!(check(b"%PDF-1.4\n<</A<</S/URI/URI(https\\072\\057\\057x.example\\057a.php)>>>>"), ["Suspicious document: PDF hides a link's address"]);
+        assert!(check(b"%PDF-1.4\n<</A<</S/URI/URI(https://example.com/a\\(1\\).pdf)>>>>").is_empty());
     }
 
     #[test]
@@ -1005,6 +1043,26 @@ pub mod tests {
         h[0x1e..0x22].copy_from_slice(&[9, 0, 6, 0]);
         h[0x50..].fill(0xff);
         [h, words(&fat), dir_sec, words(&minifat), secs].concat()
+    }
+
+    #[test]
+    fn equation_exploit_object_but_not_a_real_equation() {
+        // cfb() puts the directory in sector 1, so the root entry starts at byte 1024 and its CLSID at +80
+        let with_class = |mut f: Vec<u8>| { f[1024 + 80..1024 + 96].copy_from_slice(&EQUATION_CLSID); f };
+        let bad = with_class(cfb(&[("\u{1}Ole10natIvE", &[0x1c, 0, 0, 0, 2, 0])]));
+        assert_eq!(check(&bad), ["Document: Equation Editor exploit object (CVE-2017-11882 / CVE-2018-0802)"]);
+        assert!(check(&with_class(cfb(&[("Equation Native", &[0x1c, 0, 0, 0, 2, 0])]))).is_empty());
+        assert!(check(&cfb(&[("\u{1}Ole10Native", &[1, 2, 3])])).is_empty()); // a package object of any other class
+    }
+
+    #[test]
+    fn remote_template_and_chunks() {
+        let rel = |kind: &str, target: &str| format!("<Relationships><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{target}\" TargetMode=\"External\"/></Relationships>");
+        assert!(loads_remote_content(rel("attachedTemplate", "http://valisi.example/jfgsdjcnjs").as_bytes()));
+        assert!(loads_remote_content(rel("oleObject", "https://mofa.example.org/1/Fontlayer.rtf").as_bytes()));
+        assert!(!loads_remote_content(rel("attachedTemplate", "https://corp.sharepoint.com/Templates/Letter.dotx").as_bytes()));
+        assert!(!loads_remote_content(rel("hyperlink", "https://example.com/").as_bytes()));
+        assert!(!loads_remote_content(b"<Relationship Id=\"r2\" Type=\"x/afChunk\" Target=\"/word/a.rtf\"/>"));
     }
 
     #[test]

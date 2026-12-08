@@ -561,9 +561,12 @@ fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Scanners) -> V
     }
     hits.extend(pe_score(data, &sections).map(|f| format!("~{f}")));
     // .pyc: PyInstaller's scripts and modules (marshalled code keeps its strings as they are)
-    if (crate::script::SCRIPT_EXT.contains(&ext) || ext == ".pyc") && data.len() <= 4 << 20 {
+    // big .js is usually an app bundle; a big .vbs/.bat/.hta/.ps1 is a dropper padded past scanners' size limits
+    let small_or_padded = data.len() <= 4 << 20 || !matches!(ext, ".js" | ".pyc");
+    if (crate::script::SCRIPT_EXT.contains(&ext) || ext == ".pyc") && small_or_padded {
         let payloads = timed("script payloads", || crate::script::payloads(data));
         hits.extend(timed("script checks", || crate::script::check_with(data, &payloads)));
+        hits.extend(crate::script::tricks(data, ext));
         // one YARA pass over all payloads: minified JS has hundreds of strings that merely look like base64
         if !payloads.is_empty() {
             let all = payloads.join(&b"\n"[..]);
@@ -765,6 +768,7 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         let vba = z.file_names().flatten().find(|n| n.to_lowercase().ends_with("vbaproject.bin")).map(String::from);
         // Excel 4.0 macro sheets: xl/macrosheets/sheet1.xml (xlsm) or .bin (xlsb)
         let xlm: Vec<String> = z.file_names().flatten().filter(|n| n.to_lowercase().starts_with("xl/macrosheets/")).map(String::from).collect();
+        let rels: Vec<String> = z.file_names().flatten().filter(|n| n.to_lowercase().ends_with(".rels")).map(String::from).collect();
         let mut read = |n: &str| { let mut b = vec![]; let _ = z.by_name(n).map(|m| m.take(MAX_BYTES).read_to_end(&mut b)); b };
         let vba_runs = vba.as_ref().is_some_and(|n| crate::docs::vba_autorun(&read(n)));
         let xlm_runs = xlm.iter().any(|n| crate::docs::xlm_part_runs(&read(n)));
@@ -777,6 +781,9 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         if !vba_runs && !xlm_runs && (vba.is_some() || !xlm.is_empty()) {
             found.push(finding("suspicious", "Office file with macros", shown_base));
         }
+        if rels.iter().any(|n| crate::docs::loads_remote_content(&read(n))) {
+            found.push(finding("suspicious", "Office file loads content from the internet when opened", shown_base));
+        }
     }
     for i in 0..z.len() {
         if z.by_index_raw(i).is_ok_and(|m| m.encrypted()) {
@@ -785,8 +792,12 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         }
         let Ok(mut m) = z.by_index(i) else { continue }; // unsupported method
         let mname = m.name().map(|n| n.to_string()).unwrap_or_default();
-        // Office files: only embedded objects (OLE packages, programs); the XML parts are the document checks' job
-        let skip = OFFICE_X.contains(&ext) && !mname.contains("/embeddings/");
+        // Office files: embedded objects and anything else smuggled in (an RTF "aFChunk" carrying an exploit); the XML
+        // parts, pictures and macro parts are the document checks' job
+        let lower = mname.to_lowercase();
+        let skip = OFFICE_X.contains(&ext) && !lower.contains("/embeddings/")
+            && ([".xml", ".rels", ".vml"].iter().any(|e| lower.ends_with(e)) || lower.contains("/media/")
+                || lower.ends_with("vbaproject.bin") || lower.contains("/macrosheets/"));
         if m.is_dir() || skip || m.size() > MAX_BYTES || !take(m.size()) {
             continue;
         }

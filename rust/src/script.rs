@@ -31,6 +31,21 @@ const RULES: &[(&str, bool, &[&str])] = &[
     ("Hidden PowerShell window", false, &["powershell", "-w", "hidden"]),
     ("Hidden PowerShell window", false, &["powershell", "windowstyle", "hidden"]),
     ("Clears Windows event logs", true, &["wevtutil", " cl "]),
+    // shortcuts that `call \\host@SSL\webdav\x.cmd`: the code lives on the attacker's server
+    ("Runs a file from a remote WebDAV share", true, &["call ", "@ssl\\"]),
+    ("Runs a file from a remote WebDAV share", true, &["start ", "@ssl\\"]),
+    ("Runs commands through ssh", false, &["permitlocalcommand=yes", "localcommand="]),
+    ("Runs a hidden console", false, &["conhost", "--headless"]),
+    ("Downloads and runs code", false, &["iwr ", "saps "]),
+    ("Downloads and runs code", false, &["iwr ", "start-process"]),
+    ("Downloads and runs code", false, &["curl", " -o ", ".exe", "start "]),
+    // the classic VBScript downloader: fetch, save, run
+    ("Downloads and runs code", false, &["xmlhttp", "adodb.stream", ".run"]),
+    // hands-on intruders sweep disks for password vaults and SSH/RDP manager files before taking them
+    ("Hunts for saved passwords and keys", false, &["*.kdbx"]),
+    ("Hunts for saved passwords and keys", false, &["*.ppk"]),
+    ("Hunts for saved passwords and keys", false, &["confcons.xml"]),
+    ("Reads all saved Windows passwords", false, &["advapi32", "credenumerate"]),
     // ChromeLoader & co.: a task or shortcut starts the browser with an extension that is in no store
     ("Starts the browser with a hidden extension", false, &["--load-extension"]),
 ];
@@ -65,6 +80,68 @@ fn deobfuscate(t: &str) -> String {
         for glue in ["+", " +", "+ ", " + "] {
             out = out.replace(&format!("{q}{glue}{q}"), "");
         }
+    }
+    // PowerShell's empty quotes inside a word: iw''r, s''ap''s
+    let b = out.as_bytes();
+    let keep: Vec<u8> = (0..b.len()).filter(|&i| {
+        let empty_pair_at = |j: usize| b[j] == b'\'' && b.get(j + 1) == Some(&b'\'')
+            && j > 0 && b[j - 1].is_ascii_alphabetic() && b.get(j + 2).is_some_and(|c| c.is_ascii_alphabetic());
+        !(empty_pair_at(i) || (i > 0 && empty_pair_at(i - 1)))
+    }).map(|i| b[i]).collect();
+    String::from_utf8(keep).unwrap_or(out)
+}
+
+/// What VBScript, HTA and batch crypters leave behind and hand-written scripts do not.
+pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
+    let raw: String = data.iter().filter(|&&b| b != 0).map(|&b| b as char).collect();
+    let t = deobfuscate(&raw.to_ascii_lowercase());
+    let (mut runs_decoded, mut generated) = (false, false);
+    if matches!(ext, ".vbs" | ".vbe" | ".wsf" | ".hta") {
+        let lines: Vec<&str> = t.lines().map(str::trim_start).collect();
+        let execute = lines.iter().any(|l| (l.starts_with("execute ") || l.starts_with("executeglobal ")) && !l.contains(".readall"));
+        // Chr(116+k), Chr(a Xor b): characters computed, not written
+        let chr_math = t.match_indices("chr(").any(|(i, _)| {
+            let arg: String = t[i + 4..].chars().take_while(|&c| c != ')' && c != '\n').take(60).collect();
+            arg.contains('+') || arg.contains(" xor ") || arg.contains('-')
+        });
+        let chr_xor = t.match_indices("chr(").any(|(i, _)| t[i + 4..].chars().take_while(|&c| c != ')' && c != '\n').take(60).collect::<String>().contains(" xor "));
+        // CreateObject(decode("...")): the object's name never appears in the file
+        let hidden_object = t.match_indices("createobject(").any(|(i, _)| {
+            let rest = &t[i + 13..];
+            let name = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
+            name > 0 && rest[name..].starts_with('(')
+        });
+        let reversed = t.contains("strreverse(") && t.contains(".run");
+        runs_decoded = (execute && (chr_math || reversed)) || chr_xor || hidden_object || reversed;
+        // crypter-made names: Dim TempTarget4049, FlatQueue9477 — every one CamelCase words plus digits
+        let names: Vec<&str> = raw.lines().map(str::trim_start).filter(|l| l.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("dim ")))
+            .flat_map(|l| l[4..].split(',')).map(|n| n.trim().split('(').next().unwrap_or("")).filter(|n| !n.is_empty()).collect();
+        let made = names.iter().filter(|n| {
+            let word = n.trim_end_matches(|c: char| c.is_ascii_digit());
+            let digits = n.len() - word.len();
+            (2..=5).contains(&digits) && word.chars().filter(char::is_ascii_uppercase).count() >= 2
+                && word.starts_with(|c: char| c.is_ascii_uppercase()) && word.chars().all(|c| c.is_ascii_alphabetic())
+        }).count();
+        generated = (made >= 15 && made * 10 >= names.len() * 7)
+            || t.contains("string[\"fromcharcode\"]") || t.contains("string['fromcharcode']");
+    }
+    if matches!(ext, ".bat" | ".cmd") {
+        // words chopped by variables: el%hxy4o%3%ro4zw%2 — set pieces glued back together at run time
+        let b = t.as_bytes();
+        let chopped = t.match_indices('%').filter(|&(i, _)| {
+            i > 0 && b[i - 1].is_ascii_alphanumeric() && {
+                let n = b[i + 1..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+                n >= 3 && b.get(i + 1 + n) == Some(&b'%') && b.get(i + 2 + n).is_some_and(|c| c.is_ascii_alphanumeric())
+            }
+        }).count();
+        generated = chopped >= 100;
+    }
+    let mut out = vec![];
+    if runs_decoded {
+        out.push("Suspicious script: Runs code it decodes at run time".to_string());
+    }
+    if generated {
+        out.push("Suspicious script: Machine-obfuscated code".to_string());
     }
     out
 }
