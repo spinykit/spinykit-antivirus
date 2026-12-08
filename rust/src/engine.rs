@@ -618,6 +618,25 @@ fn clam_type(ext: &str) -> &'static str {
 
 /// Hash list, ClamAV and YARA for one archive member held in memory; `container` is the extension of the file it
 /// came out of.
+/// Ignore-list key of a finding that is no file: its name and place (file findings use the file's SHA-256).
+pub fn finding_key(name: &str, path: &str) -> String {
+    format!("finding:{}", hex::encode(Sha256::digest(format!("{name}\n{path}").as_bytes())))
+}
+
+/// When set, nothing a scan reads is written to disk: rar/7z/iso members (which bsdtar unpacks from a temp copy)
+/// are skipped. The detection test sets it so malware samples stay in memory.
+pub static NO_DISK: AtomicBool = AtomicBool::new(false);
+
+/// A file's bytes checked as if it were on disk (hashes, every rule set, archive and document members), minus the
+/// checks that need its path (signature, Mark-of-the-Web, folder). `name` gives the extension and the shown path.
+pub fn check_bytes(data: &[u8], name: &str, sigs: &Sigs, scanner: &mut Scanners) -> Vec<Finding> {
+    let ext = ext_of(name);
+    LEFT.set(ARCHIVE_BUDGET);
+    let mut found = member_findings(data, &ext, "", name, sigs, scanner);
+    found.extend(scan_bytes(data, &ext, name, sigs, scanner, 0));
+    found
+}
+
 fn member_findings(data: &[u8], ext: &str, container: &str, shown: &str, sigs: &Sigs, scanner: &mut Scanners) -> Vec<Finding> {
     if data.is_empty() {
         return vec![]; // an empty file can't be malware; some lists carry the empty-file hash
@@ -683,7 +702,7 @@ fn scan_bytes(data: &[u8], ext: &str, shown: &str, sigs: &Sigs, scanner: &mut Sc
     if ARCHIVE_EXT.contains(&ext) || OFFICE_X.contains(&ext) {
         return scan_zip(Cursor::new(data), shown, ext, sigs, scanner, depth);
     }
-    if PACKED_EXT.contains(&ext) {
+    if PACKED_EXT.contains(&ext) && !NO_DISK.load(Relaxed) {
         // bsdtar needs a file: a temp copy in our data folder (full scans skip it), deleted right after
         let nanos = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let tmp = data_dir().join(format!("inner-{}-{nanos}{ext}", std::process::id()));

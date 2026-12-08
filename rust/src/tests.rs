@@ -1760,3 +1760,56 @@ fn cache_tidy_forgets_missing_files() {
     assert!(cache.get(&d.join("a.txt").to_string_lossy()).is_some());
     assert!(cache.get(&d.join("b.txt").to_string_lossy()).is_none());
 }
+
+#[test]
+fn ignored_setting_finding_stays_muted_but_others_do_not() {
+    let d = tmp();
+    let f = d.0.join("ignore.json");
+    crate::store::add_ignore(&engine::finding_key("PowerShell history: download and run", r"C:\h.txt"), &f).unwrap();
+    let ignored = crate::store::load_ignore(&f);
+    assert!(ignored.contains(&engine::finding_key("PowerShell history: download and run", r"C:\h.txt")));
+    assert!(!ignored.contains(&engine::finding_key("PowerShell history: download and run", r"C:\other.txt")));
+    assert!(!ignored.contains(&engine::finding_key("Run box: download and run", r"C:\h.txt")));
+}
+
+#[test]
+fn bytes_in_memory_are_checked_like_files() {
+    let s = sigs(None);
+    let mut sc = engine::Scanners::new(&s);
+    let names: Vec<String> = engine::check_bytes(BAD, "sample.exe", &s, &mut sc).into_iter().map(|f| f.name).collect();
+    assert!(names.iter().any(|n| n == "Test-Bad"), "{names:?}");
+    // inside a zip too
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+    z.start_file("a/payload.exe", zip::write::SimpleFileOptions::default()).unwrap();
+    z.write_all(BAD).unwrap();
+    let zipped = z.finish().unwrap().into_inner();
+    let f = engine::check_bytes(&zipped, "sample.zip", &s, &mut sc);
+    assert!(f.iter().any(|f| f.name == "Test-Bad" && f.path.ends_with("payload.exe")), "{:?}", f.iter().map(|f| &f.path).collect::<Vec<_>>());
+}
+
+/// Detection rate on malware samples piped in by a harness that keeps them in memory: frames of
+/// [u32 name length][name][u32 data length][data] on stdin, one "name<TAB>finding|finding" line out per sample.
+/// Nothing is written to disk (NO_DISK). Run by hand: cargo test --release malware_from_stdin -- --ignored --nocapture
+#[test]
+#[ignore]
+fn malware_from_stdin() {
+    use std::io::Read;
+    engine::NO_DISK.store(true, std::sync::atomic::Ordering::Relaxed);
+    let s = update::load_sigs(&store::data_dir(), true);
+    println!("SIGS\thashes={} rules={} deep={} (ClamAV body/extended) ver={}", s.known.len(), s.rules.as_ref().map_or(0, |r| r.iter().len()),
+             s.deep.iter().map(|r| r.iter().len()).sum::<usize>(), s.ver);
+    let mut sc = engine::Scanners::new(&s);
+    let mut input = std::io::stdin().lock();
+    let mut frame = |input: &mut dyn Read| -> Option<Vec<u8>> {
+        let mut len = [0u8; 4];
+        input.read_exact(&mut len).ok()?;
+        let mut b = vec![0u8; u32::from_le_bytes(len) as usize];
+        input.read_exact(&mut b).ok()?;
+        Some(b)
+    };
+    while let (Some(name), Some(data)) = (frame(&mut input), frame(&mut input)) {
+        let name = String::from_utf8_lossy(&name).into_owned();
+        let found: Vec<String> = engine::check_bytes(&data, &name, &s, &mut sc).into_iter().map(|f| format!("{}:{}", f.kind, f.name)).collect();
+        println!("RESULT\t{name}\t{}", found.join("|"));
+    }
+}

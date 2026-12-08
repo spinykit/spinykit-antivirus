@@ -539,6 +539,17 @@
       row.insertAdjacentHTML('beforeend', '<span class="acts"><button class="q">Quarantine</button><button class="i">Ignore</button></span>');
       row.querySelector('.q').onclick = () => act(path, name, 'q');
       row.querySelector('.i').onclick = () => act(path, name, 'i');
+    } else if (kind !== 'info') {
+      // a setting, registry entry or command: nothing to quarantine, but the user may mute it for later scans
+      row.classList.add('act');
+      row.insertAdjacentHTML('beforeend', '<span class="acts"><button class="i">Ignore</button></span>');
+      row.querySelector('.i').onclick = async () => {
+        const res = await api().ignore_finding(name, path);
+        if (!res.ok) return toast('Could not do that', res.error, [], 'info');
+        row.classList.add('gone');
+        row.querySelector('.acts')?.remove();
+        log('m', '[ignored]', name);
+      };
     }
     found.push({ kind, name, path, row, done: !isFile(name, path) });
     return row;

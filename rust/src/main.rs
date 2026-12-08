@@ -187,6 +187,8 @@ impl App {
             "ignore" => result(std::fs::read(arg(0).split(" > ").next().unwrap_or(""))
                 .and_then(|d| store::add_ignore(&hex::encode(<sha2::Sha256 as sha2::Digest>::digest(d)), &data_dir().join("ignore.json")))
                 .map(|_| json!({"ok": true}))),
+            // a finding that is no file (a setting, a registry entry, a command): muted by its name and place
+            "ignore_finding" => result(store::add_ignore(&engine::finding_key(&arg(0), &arg(1)), &data_dir().join("ignore.json")).map(|_| json!({"ok": true}))),
             "quarantine_list" => json!(store::list_quarantine(&Self::qdir())),
             "restore" => result(store::restore(&arg(0), &Self::qdir(), &data_dir().join("ignore.json")).map(|p| json!({"ok": true, "path": p}))),
             "open_url" => {
@@ -359,13 +361,13 @@ impl App {
         let autostart_found = engine::autostart_findings(&autostart, &ignored).into_iter()
             .chain(engine::persistence_findings(&persist, &ignored)).chain(tamper);
         for f in autostart_found {
-            if !flagged.contains(&f.path) {
+            if !flagged.contains(&f.path) && !ignored.contains(&engine::finding_key(&f.name, &f.path)) {
                 emit(f.kind, &f.name, &f.path);
             }
         }
         if !progs.is_empty() && !self.stop.load(Relaxed) {
             self.js("progress", &[json!(n), json!("Scanning memory of running programs…")]);
-            for f in engine::scan_memory(&progs, &sigs, &self.stop) {
+            for f in engine::scan_memory(&progs, &sigs, &self.stop).into_iter().filter(|f| !ignored.contains(&engine::finding_key(&f.name, &f.path))) {
                 emit(f.kind, &f.name, &f.path);
             }
         }
