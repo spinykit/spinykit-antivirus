@@ -1,0 +1,23 @@
+# Every hour: MalwareBazaar's hashes of the last 48 hours as fresh.txt on the "signatures" release, so the app
+# catches brand-new malware by hash within about an hour instead of waiting for the 6-hourly bundle.
+name: fresh hashes
+on:
+  schedule: [{ cron: "41 * * * *" }]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download
+        env: { ABUSE_KEY: "${{ secrets.ABUSE_KEY }}" }
+        run: |
+          # -s: an error would print the URL, which holds the key
+          curl -sf --max-time 120 "https://mb-api.abuse.ch/v2/files/exports/$ABUSE_KEY/recent.csv" -o recent.csv
+          grep -oE '\b[0-9a-f]{64}\b' recent.csv | sort -u > fresh.txt
+          n=$(wc -l < fresh.txt); echo "$n hashes"
+          [ "$n" -ge 300 ]
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release upload signatures fresh.txt --clobber --repo "$GITHUB_REPOSITORY"

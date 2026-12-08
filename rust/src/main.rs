@@ -780,6 +780,15 @@ fn main() -> wry::Result<()> {
                 }
                 std::thread::sleep(Duration::from_secs(60));
             });
+            let fresh = app.clone();
+            std::thread::spawn(move || loop {
+                // hours-old malware by hash, between the daily updates; skipped while a scan or update runs
+                if std::env::var_os("SPINY_NO_UPDATE").is_none() && let Ok(_busy) = fresh.busy.try_lock()
+                    && update::update_fresh(&data_dir()) == Ok(true) {
+                    *fresh.sigs.lock().unwrap() = Some(Arc::new(update::load_sigs(&data_dir(), false)));
+                }
+                std::thread::sleep(Duration::from_secs(3600));
+            });
             // real-time protection must not stay off because its thread died: start it again
             loop {
                 let a = app.clone();

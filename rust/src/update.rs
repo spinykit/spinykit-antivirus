@@ -21,6 +21,9 @@ const CLOUD_URL: &str = "https://hashlookup.circl.lu/bulk/sha1";
 pub const EICAR: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
 /// Built daily by .github/workflows/signatures.yml: hashes, compiled YARA rules, extension and URLhaus lists.
 const BUNDLE_URL: &str = "https://github.com/spinykit/spinykit-antivirus/releases/download/signatures/signatures.zip";
+// MalwareBazaar's newest samples, refreshed hourly by the fresh.yml workflow: hours-old malware is caught by hash
+// well before the next daily bundle
+const FRESH_URL: &str = "https://github.com/spinykit/spinykit-antivirus/releases/download/signatures/fresh.txt";
 const BUNDLE_FILES: [&str; 5] = ["hashes.txt", "rules.yrx", "extended.yrx", "extensions.txt", "urlhaus.txt"];
 
 const BUNDLED_HASHES: &str = include_str!("../../hashes.txt");
@@ -149,6 +152,30 @@ pub fn bad_extensions(csv: &str) -> Vec<String> {
 
 fn sha256_tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_ascii_hexdigit()).filter(|h| h.len() == 64).map(str::to_lowercase).collect()
+}
+
+/// Downloads the hourly list of the newest malware hashes into fresh.txt. Ok(false): it hadn't changed.
+pub fn update_fresh(dir: &Path) -> Result<bool, String> {
+    let text = String::from_utf8_lossy(&fetch(FRESH_URL, None).map_err(|x| x.to_string())?).into_owned();
+    let list = fresh_list(&text).ok_or("fresh hash list looks broken")?;
+    if std::fs::read_to_string(dir.join("fresh.txt")).is_ok_and(|old| old == list) {
+        return Ok(false);
+    }
+    let tmp = dir.join("fresh.txt.tmp");
+    std::fs::write(&tmp, &list).map_err(|x| x.to_string())?;
+    std::fs::rename(&tmp, dir.join("fresh.txt")).map_err(|x| x.to_string())?;
+    let mut meta = read_json(&dir.join("version.json"));
+    if meta.is_object() { // record it, so load_sigs notices if something else changes it
+        meta["files"] = Value::Object(sig_file_hashes(dir));
+        write_json(&dir.join("version.json"), &meta).map_err(|x| x.to_string())?;
+    }
+    Ok(true)
+}
+
+/// Only the SHA-256 hashes of a downloaded list; None for an error page or a truncated download.
+fn fresh_list(text: &str) -> Option<String> {
+    let hashes = sha256_tokens(text);
+    (hashes.len() >= 300).then(|| hashes.join("\n") + "\n")
 }
 
 /// Tag of a newer app release on GitHub, if there is one.
@@ -380,7 +407,7 @@ pub fn sig_file_hashes(dir: &Path) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = f.file_name().to_string_lossy().to_string();
-        if (n == "hashes.txt" || n == "extensions.txt" || n.ends_with(".yrx")) && let Ok(b) = std::fs::read(f.path()) {
+        if (n == "hashes.txt" || n == "fresh.txt" || n == "extensions.txt" || n.ends_with(".yrx")) && let Ok(b) = std::fs::read(f.path()) {
             out.insert(n, json!(hex::encode(sha2::Sha256::digest(&b))));
         }
     }
@@ -403,7 +430,10 @@ pub fn load_sigs(dir: &Path, deep: bool) -> Sigs {
     let hashes = std::fs::read(dir.join("hashes.txt")).ok();
     if let Some(b) = &hashes { check("hashes.txt", b) }
     if let Ok(b) = std::fs::read(dir.join("extensions.txt")) { check("extensions.txt", &b) } // read by the quick scan
-    let known = Known::parse(&hashes.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|| BUNDLED_HASHES.into()));
+    let fresh = std::fs::read(dir.join("fresh.txt")).unwrap_or_default();
+    if !fresh.is_empty() { check("fresh.txt", &fresh) }
+    let known = Known::parse(&(hashes.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|| BUNDLED_HASHES.into())
+        + "\n" + &String::from_utf8_lossy(&fresh)));
     let load = |name: &str| match std::fs::read(dir.join(name)).inspect(|b| check(name, b)).map(|b| yara_x::Rules::deserialize(&unseal(b))) {
         Ok(Ok(r)) => Some(r),
         Ok(Err(e)) => { eprintln!("{name}: {e}"); None }
@@ -425,6 +455,16 @@ pub fn load_sigs(dir: &Path, deep: bool) -> Sigs {
     let (norm, member) = if deep.is_empty() { (None, None) } else { (load("text.yrx"), load("member.yrx")) };
     let changed = changed.into_inner();
     Sigs { known, rules, deep, norm, member, clam, ver, changed }
+}
+
+#[test]
+fn fresh_list_keeps_only_hashes_and_refuses_short_lists() {
+    let csv: String = (0..300).map(|i| format!("\"2026-12-08\", \"{i:064x}\", \"md5\"\n")).collect();
+    let list = fresh_list(&csv).unwrap();
+    assert_eq!(list.lines().count(), 300);
+    assert!(list.starts_with(&format!("{:064x}\n", 0)));
+    assert!(fresh_list("<html>rate limited</html>").is_none());
+    assert!(fresh_list(&csv[..csv.len() / 2]).is_none());
 }
 
 /// Asks CIRCL hashlookup about SHA-1 hashes (only hashes are sent). Returns {sha1: source that flags it}.
