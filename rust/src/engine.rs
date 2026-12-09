@@ -634,8 +634,9 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
 }
 
 /// PUA (adware, tools) and weaker script patterns are "suspicious"; everything else is a threat.
-fn clam_kind(name: &str) -> &'static str {
-    if name.contains("PUA.") || name.starts_with("Suspicious ") { "suspicious" } else { "threat" }
+pub(crate) fn clam_kind(name: &str) -> &'static str {
+    // ditekshen's INDICATOR_TOOL rules name dual-use tools (the NSIS UAC plugin), not malware
+    if name.contains("PUA.") || name.starts_with("Suspicious ") || name.contains("_INDICATOR_TOOL_") { "suspicious" } else { "threat" }
 }
 
 /// ClamAV's type for a container we open (by the extension it is opened as), for Container-only rules; "" if unknown.
@@ -685,7 +686,11 @@ fn member_findings(data: &[u8], ext: &str, container: &str, shown: &str, sigs: &
         return vec![]; // an empty file can't be malware; some lists carry the empty-file hash
     }
     let (sha256, md5) = (hex::encode(Sha256::digest(data)), hex::encode(Md5::digest(data)));
-    let mut found: Vec<Finding> = sigs.known.get(&sha256).map(|n| finding("threat", n, shown)).into_iter().collect();
+    // packages inside an archive (an Electron node_modules.asar) get the same allowance as on disk
+    let l = shown.to_lowercase().replace('/', "\\");
+    let package = in_package_dir(&l) || l.contains("node_modules.asar >") || l.contains("\\node_modules\\");
+    let hash_kind = if package { "suspicious" } else { "threat" };
+    let mut found: Vec<Finding> = sigs.known.get(&sha256).map(|n| finding(hash_kind, n, shown)).into_iter().collect();
     if sigs.clam.as_ref().is_some_and(|c| c.trusted(&sha256, &md5)) {
         return found;
     }
@@ -697,16 +702,14 @@ fn member_findings(data: &[u8], ext: &str, container: &str, shown: &str, sigs: &
         let fits = |m: &yara_x::Rule| m.metadata().all(|(k, v)| k != "container" || matches!(v, yara_x::MetaValue::String(t) if !ty.is_empty() && t == ty));
         names.extend(r.matching_rules().filter(fits).map(|m| shown_name(&m)));
     }
-    // packages inside an archive (an Electron node_modules.asar) get the same allowance as on disk
-    let l = shown.to_lowercase().replace('/', "\\");
-    let package = in_package_dir(&l) || l.contains("node_modules.asar >") || l.contains("\\node_modules\\");
     for n in names {
         // rules that describe the installer's own parts (NSIS plugins) say nothing about an NSIS installer
         if container == ".nsis" && n.to_lowercase().contains("nsis") || package && n.starts_with("Suspicious script") {
             continue;
         }
         let shown_name = if n.contains(": ") { n.clone() } else { format!("ClamAV: {n}") };
-        let kind = if package && n.starts_with("Script:") { "suspicious" } else { clam_kind(&n) };
+        // community YARA rules also catch libraries that phishing pages bundle (HTML smuggling helpers in pnpm's store)
+        let kind = if package && (n.starts_with("Script:") || n.starts_with("YARA:")) { "suspicious" } else { clam_kind(&n) };
         found.push(finding(kind, shown_name, shown));
     }
     found
@@ -1088,7 +1091,8 @@ fn sideloaded(dll: &Path) -> bool {
 /// node_modules, Python site-packages, Cargo's registry: code from package managers, not from a download or email.
 fn in_package_dir(path: &str) -> bool {
     let l = path.to_lowercase();
-    [r"\node_modules\", r"\site-packages\", r"\.cargo\registry\"].iter().any(|d| l.contains(d))
+    [r"\node_modules\", r"\site-packages\", r"\.cargo\registry\", r"\pnpm\store\", r"\npm-cache\", r"\electron-builder\cache\"]
+        .iter().any(|d| l.contains(d))
 }
 
 /// Program Files and Windows: only installers with admin rights can write there.
@@ -1201,7 +1205,7 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     // folder that only this list flags is shown as suspicious; ClamAV hash and YARA hits still count as threats.
     let list_kind = if depth == 0 && in_protected_dir(&shown) { "suspicious" } else { "threat" };
     // same for package-manager folders: the list catches popular libraries that phishing pages bundle (html2canvas)
-    let hash_kind = if depth == 0 && in_package_dir(&shown) { "suspicious" } else { list_kind };
+    let hash_kind = if in_package_dir(&shown) { "suspicious" } else { list_kind };
     let mut found: Vec<Finding> = sigs.known.get(&entry.sha256).map(|n| finding(hash_kind, n, &shown)).into_iter().collect();
     let trusted = sigs.clam.as_ref().is_some_and(|c| c.trusted(&entry.sha256, &entry.md5));
     if let (Some(clam), false) = (&sigs.clam, trusted) {
@@ -1216,7 +1220,7 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
             // admin-installed scripts (e.g. Node.js's installer fetching Chocolatey) are only flagged as suspicious
             // and so are ClamAV content rules there: generic ones match localized installer stubs (WinRAR's Turkish SFX)
             let soft = h.starts_with("Script:") || h.starts_with("ClamAV:");
-            let kind = if (soft && list_kind == "suspicious") || (package && h.starts_with("Script:")) { "suspicious" } else { clam_kind(h) };
+            let kind = if (soft && list_kind == "suspicious") || (package && (h.starts_with("Script:") || h.starts_with("YARA:"))) { "suspicious" } else { clam_kind(h) };
             found.push(finding(kind, h, &shown));
         }
     }

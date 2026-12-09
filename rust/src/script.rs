@@ -35,7 +35,10 @@ const RULES: &[(&str, bool, &[&str])] = &[
     ("Runs a file from a remote WebDAV share", true, &["call ", "@ssl\\"]),
     ("Runs a file from a remote WebDAV share", true, &["start ", "@ssl\\"]),
     ("Runs commands through ssh", false, &["permitlocalcommand=yes", "localcommand="]),
-    ("Runs a hidden console", false, &["conhost", "--headless"]),
+    // written as a command: VS Code holds the regex /conhost\.exe.+--headless/ to spot its own processes
+    ("Runs a hidden console", false, &["conhost --headless"]),
+    ("Runs a hidden console", false, &["conhost.exe --headless"]),
+    ("Runs a hidden console", false, &["conhost.exe\" --headless"]),
     ("Downloads and runs code", false, &["iwr ", "saps "]),
     ("Downloads and runs code", false, &["iwr ", "start-process"]),
     ("Downloads and runs code", false, &["curl", " -o ", ".exe", "start "]),
