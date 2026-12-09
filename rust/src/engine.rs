@@ -656,6 +656,7 @@ fn clam_type(ext: &str) -> &'static str {
         ".one" => "CL_TYPE_ONENOTE",
         ".rar" => "CL_TYPE_RAR",
         ".7z" => "CL_TYPE_7Z",
+        ".cab" => "CL_TYPE_MSCAB",
         _ => "",
     }
 }

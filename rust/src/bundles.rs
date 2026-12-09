@@ -1,5 +1,5 @@
 //! Programs that carry their real payload inside them: PyInstaller executables, Electron app.asar archives,
-//! .NET single-file bundles and NSIS installers. Their files come out as archive members, so the normal checks
+//! .NET single-file bundles, NSIS installers and cabinets (.cab, an .msi's media, IExpress and SfxCA payloads). Their files come out as archive members, so the normal checks
 //! run on the script, module or program that does the work. At most MAX_FILES files and BUDGET bytes each.
 
 use std::io::Read;
@@ -30,12 +30,76 @@ pub fn members(data: &[u8]) -> Option<(&'static str, Vec<(String, Vec<u8>)>)> {
     if let Some(f) = asar(data) {
         return Some((".asar", f));
     }
+    if data.starts_with(b"MSCF\0\0\0\0") {
+        return cab(data).map(|f| (".cab", f));
+    }
     if !data.starts_with(b"MZ") {
         return None;
     }
     pyinstaller(data).map(|f| (".pyinstaller", f))
         .or_else(|| dotnet_bundle(data).map(|f| (".netbundle", f)))
         .or_else(|| nsis(data).map(|f| (".nsis", f)))
+        // IExpress packages and WiX custom-action DLLs (SfxCA) carry a cabinet with the real program
+        .or_else(|| (0..data.len().min(BUDGET)).filter(|&i| data[i..].starts_with(b"MSCF\0\0\0\0")).find_map(|i| cab(&data[i..])).map(|f| (".cab", f)))
+}
+
+// --- Cabinet -------------------------------------------------------------------------------
+
+/// Files of a cabinet (.cab, an .msi's media stream, the payload of an IExpress or SfxCA program), stored or
+/// MSZIP. MSZIP blocks are deflate streams that may refer back to the previous block's last 32 KB: that window is
+/// fed first as a stored deflate block and dropped from the output.
+/// shortcut: LZX and Quantum folders are skipped, add LZX if installers using it show up among missed samples.
+fn cab(c: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    let u16at = |o: usize| c.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
+    let strz = |o: usize| c.get(o..).and_then(|s| s.iter().position(|&b| b == 0)).map(|n| (&c[o..o + n], o + n + 1));
+    if c.get(24..26) != Some(&[3, 1]) {
+        return None;
+    }
+    let (files_at, nfolders, nfiles, flags) = (le32(c, 16)?, u16at(26)?, u16at(28)?, u16at(30)?);
+    let (mut p, mut folder_res, mut data_res) = (36, 0, 0);
+    if flags & 4 != 0 {
+        (p, folder_res, data_res) = (40 + u16at(36)?, *c.get(38)? as usize, *c.get(39)? as usize);
+    }
+    for _ in 0..(flags & 1) * 2 + (flags & 2) {
+        p = strz(p)?.1; // previous/next cabinet and disk names
+    }
+    let mut folders = vec![];
+    let mut left = BUDGET;
+    for _ in 0..nfolders.min(MAX_FILES) {
+        let (mut q, blocks, kind) = (le32(c, p)?, u16at(p + 4)?, u16at(p + 6)? & 0xf);
+        p += 8 + folder_res;
+        let mut out: Vec<u8> = vec![];
+        for _ in 0..blocks {
+            let (Some(n), true) = (u16at(q + 4), matches!(kind, 0 | 1) && out.len() < left) else { break };
+            let Some(raw) = c.get(q + 8 + data_res..q + 8 + data_res + n) else { break };
+            q += 8 + data_res + n;
+            if kind == 0 {
+                out.extend(raw);
+                continue;
+            }
+            let Some(body) = raw.strip_prefix(b"CK") else { break };
+            let win = &out[out.len().saturating_sub(32768)..];
+            let s = [&[0u8][..], &(win.len() as u16).to_le_bytes(), &(!(win.len() as u16)).to_le_bytes(), win, body].concat();
+            let d = inflate(&s, false, win.len() + 32768);
+            if d.len() <= win.len() {
+                break;
+            }
+            let w = win.len();
+            out.extend(&d[w..]);
+        }
+        left = left.saturating_sub(out.len());
+        folders.push(out);
+    }
+    let (mut out, mut p) = (vec![], files_at);
+    for _ in 0..nfiles.min(MAX_FILES) {
+        let (size, off, folder) = (le32(c, p)?, le32(c, p + 4)?, u16at(p + 8)?);
+        let (name, next) = strz(p + 16)?;
+        p = next;
+        if let Some(b) = folders.get(folder).and_then(|f| f.get(off..off + size)) {
+            out.push((String::from_utf8_lossy(name).replace('\\', "/"), b.to_vec()));
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// An installer whose compressed payload follows the program (NSIS, Inno Setup): that overlay is normal.
@@ -480,6 +544,30 @@ pub mod tests {
         let p = 1024 + 28 + 4 + 14 + 4;
         lzma[p..p + 3].copy_from_slice(&[0x5d, 0, 0]);
         assert!(members(&lzma).is_none_or(|m| m.1.len() < 3));
+    }
+
+    #[test]
+    fn cabinet_files_mszip_and_stored() {
+        let dir = std::env::temp_dir().join(format!("spiny-cab-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 200 KB of text spans several 32 KB blocks, so later blocks refer back into earlier ones
+        let big: Vec<u8> = (0..20_000).flat_map(|i| format!("line {} {}\n", i, i * 7919 % 1000).into_bytes()).collect();
+        std::fs::write(dir.join("a.txt"), &big).unwrap();
+        std::fs::write(dir.join("b.exe"), b"MZ\x90\0payload").unwrap();
+        for (kind, name) in [("CompressionType=MSZIP", "m.cab"), ("Compress=OFF", "n.cab")] {
+            std::fs::write(dir.join("list.ddf"), format!(".Set {kind}\n.Set DiskDirectoryTemplate=\n.Set CabinetNameTemplate={name}\na.txt\nb.exe\n")).unwrap();
+            let ok = std::process::Command::new("makecab").args(["/F", "list.ddf"]).current_dir(&dir).output().unwrap().status.success();
+            assert!(ok);
+            let cab = std::fs::read(dir.join(name)).unwrap();
+            let want = vec![("a.txt".to_string(), big.clone()), ("b.exe".into(), b"MZ\x90\0payload".to_vec())];
+            assert_eq!(members(&cab).unwrap(), (".cab", want.clone()));
+            // the same cabinet carried by a program (IExpress, SfxCA)
+            let mut exe = b"MZ".to_vec();
+            exe.resize(4096, 0);
+            exe.extend(&cab);
+            assert_eq!(members(&exe).unwrap(), (".cab", want));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

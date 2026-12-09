@@ -211,7 +211,11 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         // CReaTeObjECT, opEN, FaLSe: keywords in random case, which only a generator writes
         let low = raw.to_ascii_lowercase();
         let random_case = ["createobject", "wscript.shell", "open", "send", "false", "true", "run", "responsetext"].iter()
-            .flat_map(|k| low.match_indices(k).map(|(i, _)| &raw[i..i + k.len()]).collect::<Vec<_>>())
+            // whole words only: "IsEnd" or "ReOpenMode" in an .msi's string table aren't keywords
+            .flat_map(|k| low.match_indices(k).filter(|(i, _)| {
+                let word = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
+                !word(low.as_bytes().get(i.wrapping_sub(1))) && !word(low.as_bytes().get(i + k.len()))
+            }).map(|(i, _)| &raw[i..i + k.len()]).collect::<Vec<_>>())
             .filter(|w| {
                 let canonical = |s: &str| ["CreateObject", "WScript.Shell", "Open", "Send", "False", "True", "Run", "ResponseText"].contains(&s);
                 *w != w.to_ascii_lowercase() && *w != w.to_ascii_uppercase() && !canonical(w)
