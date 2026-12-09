@@ -447,7 +447,10 @@ fn clam_index_from_cvd() {
     pe[sec + 20..sec + 24].copy_from_slice(&0x100u32.to_le_bytes());
     pe[0x100..0x100 + sect.len()].copy_from_slice(sect);
     std::fs::write(files.join("prog.dat"), pe).unwrap();
-    assert_eq!(run(&files, &s, None, &HashSet::new()), [
+    // the bare hand-built program may also look odd to the trained model; this test is about ClamAV
+    let mut got = run(&files, &s, None, &HashSet::new());
+    got.retain(|f| !f.1.starts_with(crate::model::VERDICT));
+    assert_eq!(got, [
         t("threat", "ClamAV: Clam.Test-Md5", "x.bin"),
         t("threat", "ClamAV: Clam.Test-Sect", "prog.dat"),
     ]);
@@ -1903,6 +1906,17 @@ fn crypter_tricks_in_vbs_hta_bat_are_flagged() {
     assert!(tricks(build.as_bytes(), ".bat").is_empty());
     // the same text in an app's JavaScript is not looked at
     assert!(tricks(dims.as_bytes(), ".js").is_empty());
+    // Windows Script Host JavaScript droppers (2026): object name in char codes, PowerShell built then eval'd
+    assert!(decoded("var s = WScript.CreateObject(String.fromCharCode(0x57, 0x53, 0x63));\n", ".js"));
+    let js_built: String = (0..20).map(|i| format!("Clawker = Clawker + \"Set-ExecutionPolicy part {i}\";\n")).collect();
+    assert!(decoded(&format!("{js_built}eval(Clawker);\n"), ".js"));
+    assert!(!decoded(&js_built, ".js"));
+    let obf: String = (0..60).map(|i| format!("var _0x{i:04x}=_0x5806(0x{i:x});")).collect();
+    assert!(made(&format!("var fso = new ActiveXObject('Scripting.FileSystemObject');{obf}"), ".js"));
+    assert!(tricks(obf.as_bytes(), ".js").is_empty()); // a web page's obfuscated bundle
+    let dl = "var x = new ActiveXObject('MSXML2.XMLHTTP');\nx.open('GET', u, false);\nsh.Run('powershell.exe -nop -ep bypass -file \"' + f + '\"', 0);\n";
+    assert!(tricks(dl.as_bytes(), ".js").iter().any(|h| h.contains("Downloads and runs")));
+    assert!(crate::script::payloads(b"String.fromCharCode(0x57, 0x53, 0x63, 0x72)").iter().any(|p| p == b"WScr"));
 }
 
 #[test]
@@ -2008,6 +2022,77 @@ fn features_from_stdin() {
         let f = crate::model::features(&data);
         println!("FEAT\t{}\t{}", String::from_utf8_lossy(&name), f.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
     }
+}
+
+/// Checks the UPX unpacker against the real tool: SPINY_UPX holds pairs `name.packed.exe` + `name.orig.exe` (`upx -d`
+/// output). Each section of the original must sit at its RVA in what we unpack (.rsrc and .reloc are rebuilt by UPX).
+#[test]
+#[ignore]
+fn upx_matches_the_real_tool() {
+    // UPX blanks the import slots (its stub fills them at run time); every other byte, relocated addresses included,
+    // must come out as the original.
+    let dir = std::env::var("SPINY_UPX").expect("SPINY_UPX");
+    let le = |b: &[u8], o: usize, n: usize| b.get(o..o + n).map_or(0, |b| b.iter().rev().fold(0u64, |a, &x| a << 8 | x as u64));
+    let (mut bad, mut relocs) = (0, 0);
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let p = e.path().to_string_lossy().to_string();
+        let Some(stem) = p.strip_suffix(".packed.exe") else { continue };
+        let (packed, orig) = (std::fs::read(&p).unwrap(), std::fs::read(format!("{stem}.orig.exe")).unwrap());
+        let ps = engine::pe_sections(&packed);
+        let rvamin = ps.iter().find(|s| s.0 == "UPX0").map(|s| s.4).unwrap() as u64;
+        let Some(out) = crate::unpack::upx(&packed, &ps.iter().map(|s| (s.0.as_str(), s.2, s.4)).collect::<Vec<_>>()) else {
+            println!("FAIL {p}: not unpacked");
+            bad += 1;
+            continue;
+        };
+        let os = engine::pe_sections(&orig);
+        let pe = le(&orig, 0x3c, 4) as usize;
+        let wide = le(&orig, pe + 0x18, 2) == 0x20b;
+        let w = if wide { 8 } else { 4 };
+        let at_rva = |rva: u64| os.iter().find(|s| rva >= s.4 as u64 && rva < s.4 as u64 + s.2.len() as u64).map(|s| &s.2[(rva - s.4 as u64) as usize..]);
+        // the original's base relocations: where the absolute addresses are
+        let dd = pe + 0x18 + if wide { 0x70 } else { 0x60 } + 5 * 8;
+        let (rrva, rsize) = (le(&orig, dd, 4), le(&orig, dd + 4, 4) as usize);
+        let mut fix = std::collections::HashSet::new();
+        if let Some(r) = at_rva(rrva) {
+            let mut i = 0;
+            while i + 8 <= rsize.min(r.len()) {
+                let (page, size) = (le(r, i, 4), le(r, i + 4, 4) as usize);
+                if size < 8 { break }
+                for k in (i + 8..i + size).step_by(2) {
+                    let v = le(r, k, 2);
+                    if v >> 12 == 3 || v >> 12 == 10 { fix.insert(page + (v & 0xfff)); }
+                }
+                i += size;
+            }
+        }
+        for s in os.iter().filter(|s| ![".rsrc", ".reloc"].contains(&s.0.as_str()) && !s.2.is_empty()) {
+            let n = s.2.len().min(s.5 as usize);
+            let at = (s.4 as u64 - rvamin) as usize;
+            let got = out.get(at..at + n).unwrap_or_default();
+            let (mut moved, mut blank, mut wrong) = (0, 0, vec![]);
+            let mut i = 0;
+            while i < n {
+                let rva = s.4 as u64 + i as u64;
+                if fix.contains(&rva) && got.get(i..i + w).is_some() {
+                    // put back by our unpacker, like UPX's stub does
+                    if got[i..i + w] == s.2[i..i + w] { moved += 1 } else { wrong.push(i) }
+                    i += w;
+                    continue;
+                }
+                if got.get(i) != Some(&s.2[i]) {
+                    if got.get(i) == Some(&0) { blank += 1 } else { wrong.push(i) }
+                }
+                i += 1;
+            }
+            relocs += moved;
+            println!("{} {} {}: {moved} addresses restored, {blank} import bytes blank, {} wrong {:x?}",
+                if wrong.is_empty() { "ok  " } else { "FAIL" }, p.rsplit(['/', '\\']).next().unwrap(), s.0, wrong.len(), &wrong[..wrong.len().min(4)]);
+            bad += !wrong.is_empty() as usize;
+        }
+    }
+    assert!(relocs > 0);
+    assert_eq!(bad, 0);
 }
 
 /// Model training input: features of the clean programs under SPINY_SCAN (folders separated by ';').

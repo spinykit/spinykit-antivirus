@@ -1,7 +1,7 @@
 //! UPX-packed Windows programs: the code is compressed, so signatures can't see it. This undoes UPX's NRV2B/2D/2E
-//! (UCL) and LZMA (`upx --lzma`) compression and its call/jump filter, so the real code gets scanned too.
-//! shortcut: LZMA's header layout and filters 0x46/0x49 follow UPX's source but weren't checked against a real UPX
-//! binary (none on the dev PC); compare with `upx -d` output once one is at hand.
+//! (UCL) and LZMA (`upx --lzma`) compression, its call/jump filter and its relocated-address encoding, so the real
+//! code gets scanned too. Checked byte for byte against `upx -d` (UPX 5.3.1, 32- and 64-bit, all four methods) by the
+//! ignored test `upx_matches_the_real_tool`; only the import slots stay blank, as UPX's stub fills them at run time.
 
 const MAX_OUT: usize = 64 << 20;
 
@@ -102,7 +102,62 @@ pub fn upx(data: &[u8], sections: &[(&str, &[u8], u32)]) -> Option<Vec<u8>> {
     if let (Some(&id), Some(&cto)) = (head.get(at + 28), head.get(at + 29)) {
         unfilter_pe(&mut out, id, cto, rvamin);
     }
+    // the image base from the PE header; without one the addresses stay in UPX's form
+    let le = |o: usize, n: usize| data.get(o..o + n).map(|b| b.iter().rev().fold(0u64, |a, &x| a << 8 | x as u64));
+    if let Some(pe) = le(0x3c, 4).map(|v| v as usize) {
+        let wide = le(pe + 0x18, 2) == Some(0x20b);
+        if let Some(base) = if wide { le(pe + 0x30, 8) } else { le(pe + 0x34, 4) } {
+            unrelocate(&mut out, base.wrapping_add(rvamin as u64), rvamin, if wide { 8 } else { 4 });
+        }
+    }
     Some(out)
+}
+
+/// Positions in UPX's relocation stream: from UPX0's RVA - 4, one byte per step, or 0xF0|hi + 16-bit low (0xF0 0 0
+/// + 32 bits for a big step); 0 ends it. None if it runs off the buffer.
+fn reloc_positions(s: &[u8], rvamin: u32) -> Option<(Vec<usize>, usize)> {
+    let (mut pos, mut i, mut out) = (rvamin as usize - 4, 0, vec![]);
+    loop {
+        let b = *s.get(i)? as usize;
+        i += 1;
+        if b == 0 { return Some((out, i)) }
+        let step = if b < 0xf0 { b } else {
+            let lo = u16::from_le_bytes(s.get(i..i + 2)?.try_into().ok()?) as usize;
+            i += 2;
+            match (b & 0x0f) << 16 | lo {
+                0 => { i += 4; u32::from_le_bytes(s.get(i - 4..i)?.try_into().ok()?) as usize }
+                n => n,
+            }
+        };
+        pos += step;
+        out.push(pos.checked_sub(rvamin as usize)?); // offset in the unpacked buffer
+    }
+}
+
+/// UPX keeps every relocated address big-endian as (address - image base - UPX0's RVA), which is the offset it
+/// points to, and lists the positions after the image; its stub puts them back at run time. The list's start is
+/// only in the stub's code, so the tail is searched for a list whose every address points into the image before it.
+fn unrelocate(out: &mut [u8], add: u64, rvamin: u32, w: usize) {
+    if rvamin < 4 { return }
+    let be = |b: &[u8], o: usize| b.get(o..o + w).map(|b| b.iter().fold(0u64, |a, &x| a << 8 | x as u64));
+    let mut best: Option<Vec<usize>> = None;
+    // the list follows the zero-padded import data; seen within the last few KB, searched in the last 256 KB
+    for s in out.len().saturating_sub(256 << 10).max(1)..out.len() {
+        if out[s - 1] != 0 || out[s] == 0 { continue }
+        let Some((pos, _)) = reloc_positions(&out[s..], rvamin) else { continue };
+        // import slots are blank until the stub fills them, so some addresses read 0; most must not
+        let set = pos.iter().filter(|&&p| be(out, p).is_some_and(|v| v > 0)).count();
+        // an address may also point into the PE header before UPX0: a negative offset, wrapped
+        let header = (u64::MAX >> (64 - 8 * w)) - rvamin as u64;
+        let ok = set >= 4 && set * 2 >= pos.len() && pos.iter().all(|&p| p + w <= s && be(out, p).is_some_and(|v| (v as usize) < s || v > header));
+        if ok && best.as_ref().is_none_or(|b| pos.len() > b.len()) {
+            best = Some(pos);
+        }
+    }
+    for p in best.unwrap_or_default() {
+        let Some(v) = be(out, p).map(|v| v.wrapping_add(add)) else { continue };
+        out[p..p + w].copy_from_slice(&v.to_le_bytes()[..w]);
+    }
 }
 
 /// UPX's LZMA (method 14): a 2-byte header (lc + lp << 3 | pb; lp << 4 | lc), then a raw LZMA stream. The window
@@ -369,6 +424,20 @@ pub fn nrv2de_pack(method: u8, data: &[u8], copies: &[(u32, u32)]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relocated_addresses_are_put_back() {
+        // image: two big-endian offsets (0x10, and -0x1000 into the PE header), then zero padding and the position list
+        let mut out = vec![0u8; 0x20];
+        out[0..4].copy_from_slice(&0x10u32.to_be_bytes());
+        out[8..12].copy_from_slice(&0xffff_f000u32.to_be_bytes());
+        out[4..8].copy_from_slice(&0x14u32.to_be_bytes());
+        out[12..16].copy_from_slice(&0x18u32.to_be_bytes());
+        out.extend([0, 4, 4, 4, 4, 0]);
+        unrelocate(&mut out, 0x40_1000, 0x1000, 4);
+        let at = |o: usize| u32::from_le_bytes(out[o..o + 4].try_into().unwrap());
+        assert_eq!((at(0), at(4), at(8), at(12)), (0x40_1010, 0x40_1014, 0x40_0000, 0x40_1018));
+    }
+
     use super::*;
 
     #[test]

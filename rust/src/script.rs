@@ -235,6 +235,22 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         generated = chopped >= 100 || bom || picked >= 60;
     }
     let mut out = vec![];
+    // Windows Script Host JavaScript (not a web page's): only it reaches the shell, the disk and the network
+    if matches!(ext, ".js" | ".jse" | ".wsf" | ".hta") && ["activexobject", "wscript.", "executionpolicy"].iter().any(|k| t.contains(k)) {
+        // CreateObject(String.fromCharCode(0x57, ...)): the object's name never appears in the file
+        runs_decoded |= ["createobject(string.fromcharcode", "activexobject(string.fromcharcode"].iter().any(|k| t.contains(k));
+        // x = x + "...": PowerShell assembled line by line, then eval'd (GuLoader/Formbook/Remcos JS droppers)
+        let built = t.lines().map(str::trim_start).filter(|l| {
+            let Some((name, rest)) = l.split_once(" = ") else { return false };
+            !name.is_empty() && !name.contains(' ') && rest.starts_with(&format!("{name} + \""))
+        }).count();
+        runs_decoded |= built >= 15 && t.contains("eval(");
+        // obfuscator.io's _0x4b07 names, or String['\x66r'+'omC'+'harCode']: code a generator wrote
+        generated |= t.matches("_0x").count() >= 50 || t.matches("['\\x").count() >= 10;
+        if (t.contains("xmlhttp") || t.contains("winhttprequest")) && t.contains(".run(") && t.contains("powershell") {
+            out.push("Suspicious script: Downloads and runs code".to_string());
+        }
+    }
     if runs_decoded {
         out.push("Suspicious script: Runs code it decodes at run time".to_string());
     }
@@ -274,7 +290,7 @@ fn char_codes(lower: &str) -> Vec<Vec<u8>> {
         for (i, _) in lower.match_indices(key) {
             let rest = &lower[i + key.len()..];
             let span = if one { &rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())] } else { rest.split(')').next().unwrap_or("") };
-            s.extend(span.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter_map(char::from_u32));
+            s.extend(span.split(',').filter_map(|n| { let n = n.trim(); n.strip_prefix("0x").map_or(n.parse::<u32>().ok(), |h| u32::from_str_radix(h, 16).ok()) }).filter_map(char::from_u32));
         }
         if s.len() >= 4 {
             out.push(s.into_bytes());

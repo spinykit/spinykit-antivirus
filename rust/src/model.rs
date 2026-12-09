@@ -114,7 +114,9 @@ pub const VERDICT: &str = "Suspicious program: looks like malware to the trained
 
 /// "Looks like malware to the trained model" when the score passes the calibrated threshold.
 pub fn verdict(data: &[u8], sections: &[Section]) -> Option<String> {
-    let s = score(data, sections).filter(|&s| s >= model().map_or(2.0, |m| m.threshold))?;
+    // the UPX stub looks the same in every packed program: clean ones (upx.exe itself) score 86-98%, packed malware 100%
+    let upx = sections.iter().any(|s| s.0.starts_with("UPX"));
+    let s = score(data, sections).filter(|&s| s >= model().map_or(2.0, |m| if upx { m.threshold.max(0.995) } else { m.threshold }))?;
     // an installer's front end is the same for every product made with it (malware uses NSIS a lot, so the model
     // learnt the stub); what it installs is unpacked and judged on its own
     let rsrc = pe_dir(data, 2).and_then(|(r, _)| sections.iter().find(|s| r >= s.4 && r < s.4 + s.5.max(s.1))).map_or(&[][..], |s| s.2);
