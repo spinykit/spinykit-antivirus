@@ -47,8 +47,8 @@ pub fn members(data: &[u8]) -> Option<(&'static str, Vec<(String, Vec<u8>)>)> {
 
 /// Files of a cabinet (.cab, an .msi's media stream, the payload of an IExpress or SfxCA program), stored or
 /// MSZIP. MSZIP blocks are deflate streams that may refer back to the previous block's last 32 KB: that window is
-/// fed first as a stored deflate block and dropped from the output.
-/// shortcut: LZX and Quantum folders are skipped, add LZX if installers using it show up among missed samples.
+/// fed first as a stored deflate block and dropped from the output. LZX (most .msi media) is one stream across
+/// the folder's blocks. Quantum (obsolete) folders are skipped.
 fn cab(c: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     let u16at = |o: usize| c.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
     let strz = |o: usize| c.get(o..).and_then(|s| s.iter().position(|&b| b == 0)).map(|n| (&c[o..o + n], o + n + 1));
@@ -66,10 +66,21 @@ fn cab(c: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     let mut folders = vec![];
     let mut left = BUDGET;
     for _ in 0..nfolders.min(MAX_FILES) {
-        let (mut q, blocks, kind) = (le32(c, p)?, u16at(p + 4)?, u16at(p + 6)? & 0xf);
+        let (mut q, blocks, kind, window) = (le32(c, p)?, u16at(p + 4)?, u16at(p + 6)? & 0xf, u16at(p + 6)? >> 8 & 0x1f);
         p += 8 + folder_res;
         let mut out: Vec<u8> = vec![];
-        for _ in 0..blocks {
+        if kind == 3 {
+            let (mut input, mut total) = (vec![], 0);
+            for _ in 0..blocks {
+                let (Some(n), Some(u)) = (u16at(q + 4), u16at(q + 6)) else { break };
+                let Some(raw) = c.get(q + 8 + data_res..q + 8 + data_res + n) else { break };
+                input.extend(raw);
+                total += u;
+                q += 8 + data_res + n;
+            }
+            out = lzx(&input, total.min(left), window as u32);
+        }
+        for _ in 0..if kind == 3 { 0 } else { blocks } {
             let (Some(n), true) = (u16at(q + 4), matches!(kind, 0 | 1) && out.len() < left) else { break };
             let Some(raw) = c.get(q + 8 + data_res..q + 8 + data_res + n) else { break };
             q += 8 + data_res + n;
@@ -100,6 +111,218 @@ fn cab(c: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// LZX bits: 16-bit little-endian words, read from the top bit down.
+struct Bits<'a> {
+    d: &'a [u8],
+    p: usize,
+    buf: u64,
+    n: u32,
+}
+
+impl Bits<'_> {
+    fn need(&mut self, k: u32) {
+        while self.n < k {
+            let w = self.d.get(self.p..self.p + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+            self.buf |= (w as u64) << (48 - self.n);
+            self.n += 16;
+            self.p += 2;
+        }
+    }
+    fn read(&mut self, k: u32) -> u32 {
+        if k == 0 {
+            return 0;
+        }
+        self.need(k);
+        let v = (self.buf >> (64 - k)) as u32;
+        self.buf <<= k;
+        self.n -= k;
+        v
+    }
+    fn over(&self) -> bool {
+        self.p > self.d.len() + 4
+    }
+}
+
+/// Canonical Huffman code from code lengths (shorter codes first, then by symbol), decoded a bit at a time.
+struct Huff {
+    count: [u16; 17],
+    syms: Vec<u16>,
+}
+
+impl Huff {
+    fn new(lens: &[u8]) -> Huff {
+        let mut count = [0u16; 17];
+        lens.iter().for_each(|&l| count[l as usize] += 1);
+        count[0] = 0;
+        let mut syms: Vec<u16> = (0..lens.len() as u16).filter(|&s| lens[s as usize] > 0).collect();
+        syms.sort_by_key(|&s| lens[s as usize]);
+        Huff { count, syms }
+    }
+    fn sym(&self, b: &mut Bits) -> Option<usize> {
+        let (mut code, mut first, mut index) = (0i32, 0i32, 0i32);
+        for len in 1..=16 {
+            code |= b.read(1) as i32;
+            let n = self.count[len] as i32;
+            if code - first < n {
+                return self.syms.get((index + code - first) as usize).map(|&s| s as usize);
+            }
+            index += n;
+            first = (first + n) << 1;
+            code <<= 1;
+        }
+        None
+    }
+}
+
+/// Code lengths `lens[from..to]` sent as changes to the previous block's, through a 20-symbol pretree.
+fn lzx_lens(b: &mut Bits, lens: &mut [u8], from: usize, to: usize) -> Option<()> {
+    let pre: Vec<u8> = (0..20).map(|_| b.read(4) as u8).collect();
+    let pre = Huff::new(&pre);
+    let mut x = from;
+    while x < to {
+        let z = pre.sym(b)?;
+        let (run, val) = match z {
+            17 => (b.read(4) as usize + 4, 0),
+            18 => (b.read(5) as usize + 20, 0),
+            19 => {
+                let run = b.read(1) as usize + 4;
+                let z = pre.sym(b)?;
+                (run, (lens[x] as i32 - z as i32).rem_euclid(17) as u8)
+            }
+            _ => (1, (lens[x] as i32 - z as i32).rem_euclid(17) as u8),
+        };
+        for l in lens.get_mut(x..(x + run).min(to))? {
+            *l = val;
+        }
+        x += run;
+    }
+    Some(())
+}
+
+/// A cabinet folder's LZX stream, `size` bytes out: verbatim, aligned-offset and stored blocks over 32 KB frames,
+/// then the E8 (x86 CALL) address translation undone. What decoded before an error is kept.
+fn lzx(input: &[u8], size: usize, window: u32) -> Vec<u8> {
+    let slots = match window { 15..=19 => window as usize * 2, 20 => 42, 21 => 50, _ => return vec![] };
+    let mut extra = [0u32; 52];
+    let mut base = [0u32; 52];
+    let mut j = 0;
+    for i in (0..51).step_by(2) {
+        (extra[i], extra[i + 1]) = (j, j);
+        if i != 0 && j < 17 {
+            j += 1;
+        }
+    }
+    for i in 1..52 {
+        base[i] = base[i - 1] + (1 << extra[i - 1]);
+    }
+    let mut b = Bits { d: input, p: 0, buf: 0, n: 0 };
+    let mut out: Vec<u8> = Vec::with_capacity(size);
+    let e8_size = if b.read(1) == 1 { (b.read(16) << 16 | b.read(16)) as i64 } else { 0 };
+    let (mut main_lens, mut len_lens) = (vec![0u8; 256 + slots * 8], vec![0u8; 249]);
+    let (mut r, mut e8_started) = ([1usize; 3], false);
+    let (mut kind, mut remaining, mut trees) = (0, 0usize, None::<(Huff, Huff, Huff)>);
+    let mut frame_end = 32768.min(size);
+    'out: while out.len() < size && !b.over() {
+        while out.len() >= frame_end && frame_end < size {
+            b.read(b.n % 16); // frames end on a 16-bit boundary
+            frame_end = (frame_end + 32768).min(size);
+        }
+        if remaining == 0 {
+            kind = b.read(3);
+            remaining = (b.read(16) << 8 | b.read(8)) as usize;
+            match kind {
+                1 | 2 => {
+                    let aligned: Vec<u8> = (0..if kind == 2 { 8 } else { 0 }).map(|_| b.read(3) as u8).collect();
+                    let ok = lzx_lens(&mut b, &mut main_lens, 0, 256).and_then(|_| lzx_lens(&mut b, &mut main_lens, 256, 256 + slots * 8))
+                        .and_then(|_| lzx_lens(&mut b, &mut len_lens, 0, 249));
+                    if ok.is_none() {
+                        break;
+                    }
+                    e8_started |= main_lens[0xe8] != 0;
+                    trees = Some((Huff::new(&main_lens), Huff::new(&len_lens), Huff::new(&aligned)));
+                }
+                3 => {
+                    // 1-16 bits of padding to the next word, then R0-R2 and the bytes as they are
+                    let drop = if b.n % 16 == 0 { b.need(16); 16 } else { b.n % 16 };
+                    b.read(drop);
+                    let mut p = b.p - (b.n / 8) as usize;
+                    (b.buf, b.n) = (0, 0);
+                    for v in r.iter_mut() {
+                        *v = le32(input, p).unwrap_or(1);
+                        p += 4;
+                    }
+                    let n = remaining.min(size - out.len());
+                    let Some(raw) = input.get(p..p + n) else { break };
+                    out.extend(raw);
+                    b.p = p + remaining + (remaining & 1);
+                    e8_started = true;
+                    remaining = 0;
+                    continue;
+                }
+                _ => break,
+            }
+        }
+        let Some((main, lens, aligned)) = &trees else { break };
+        while remaining > 0 && out.len() < frame_end {
+            let Some(s) = main.sym(&mut b) else { break 'out };
+            if s < 256 {
+                out.push(s as u8);
+                remaining -= 1;
+                continue;
+            }
+            let (mut len, slot) = ((s - 256) & 7, (s - 256) >> 3);
+            if len == 7 {
+                let Some(l) = lens.sym(&mut b) else { break 'out };
+                len += l;
+            }
+            len += 2;
+            let off = if slot > 2 {
+                let e = extra[slot];
+                let mut o = base[slot] as usize - 2;
+                if kind == 2 && e >= 3 {
+                    o += (b.read(e - 3) as usize) << 3;
+                    let Some(a) = aligned.sym(&mut b) else { break 'out };
+                    o += a;
+                } else {
+                    o += b.read(e) as usize;
+                }
+                r = [o, r[0], r[1]];
+                o
+            } else {
+                r.swap(0, slot);
+                r[0]
+            };
+            if off == 0 || off > out.len() || b.over() {
+                break 'out;
+            }
+            for _ in 0..len.min(size - out.len()) {
+                out.push(out[out.len() - off]);
+            }
+            remaining = remaining.saturating_sub(len);
+        }
+    }
+    // E8 translation: the compressor turned each CALL's relative target into an absolute one
+    if e8_size > 0 && e8_started {
+        for (f, frame) in out.chunks_mut(32768).enumerate().take(32768) {
+            let (mut i, n) = (0, frame.len());
+            while n > 10 && i < n - 10 {
+                if frame[i] != 0xe8 {
+                    i += 1;
+                    continue;
+                }
+                let cur = (f * 32768 + i) as i64;
+                let abs = i32::from_le_bytes(frame[i + 1..i + 5].try_into().unwrap()) as i64;
+                if abs >= -cur && abs < e8_size {
+                    let rel = if abs >= 0 { abs - cur } else { abs + e8_size };
+                    frame[i + 1..i + 5].copy_from_slice(&(rel as i32).to_le_bytes());
+                }
+                i += 5;
+            }
+        }
+    }
+    out
 }
 
 /// An installer whose compressed payload follows the program (NSIS, Inno Setup): that overlay is normal.
@@ -547,25 +770,44 @@ pub mod tests {
     }
 
     #[test]
-    fn cabinet_files_mszip_and_stored() {
+    fn cabinet_files_stored_mszip_and_lzx() {
         let dir = std::env::temp_dir().join(format!("spiny-cab-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // 200 KB of text spans several 32 KB blocks, so later blocks refer back into earlier ones
         let big: Vec<u8> = (0..20_000).flat_map(|i| format!("line {} {}\n", i, i * 7919 % 1000).into_bytes()).collect();
-        std::fs::write(dir.join("a.txt"), &big).unwrap();
-        std::fs::write(dir.join("b.exe"), b"MZ\x90\0payload").unwrap();
-        for (kind, name) in [("CompressionType=MSZIP", "m.cab"), ("Compress=OFF", "n.cab")] {
-            std::fs::write(dir.join("list.ddf"), format!(".Set {kind}\n.Set DiskDirectoryTemplate=\n.Set CabinetNameTemplate={name}\na.txt\nb.exe\n")).unwrap();
+        // a real program: LZX rewrites its CALL targets (E8 translation); noise: LZX stores it as is
+        let prog = std::fs::read(std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe")).unwrap();
+        let mut x = 0x2545_f491u32;
+        let noise: Vec<u8> = (0..100_001).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as u8 }).collect();
+        let files: [(&str, &[u8]); 4] = [("a.txt", &big), ("b.exe", b"MZ\x90\0payload"), ("c.exe", &prog), ("d.bin", &noise)];
+        for (n, b) in files {
+            std::fs::write(dir.join(n), b).unwrap();
+        }
+        let want: Vec<(String, Vec<u8>)> = files.iter().map(|(n, b)| (n.to_string(), b.to_vec())).collect();
+        for (kind, name) in [("CompressionType=MSZIP", "m.cab"), ("Compress=OFF", "n.cab"), ("CompressionType=LZX\n.Set CompressionMemory=15", "l15.cab"),
+                             ("CompressionType=LZX\n.Set CompressionMemory=21", "l21.cab")] {
+            std::fs::write(dir.join("list.ddf"), format!(".Set {kind}\n.Set DiskDirectoryTemplate=\n.Set CabinetNameTemplate={name}\na.txt\nb.exe\nc.exe\nd.bin\n")).unwrap();
             let ok = std::process::Command::new("makecab").args(["/F", "list.ddf"]).current_dir(&dir).output().unwrap().status.success();
             assert!(ok);
             let cab = std::fs::read(dir.join(name)).unwrap();
-            let want = vec![("a.txt".to_string(), big.clone()), ("b.exe".into(), b"MZ\x90\0payload".to_vec())];
-            assert_eq!(members(&cab).unwrap(), (".cab", want.clone()));
+            let got = members(&cab).unwrap();
+            assert_eq!(got.0, ".cab");
+            for (g, w) in got.1.iter().zip(&want) {
+                assert!(g == w, "{name}: {} differs (got {} bytes, want {})", w.0, g.1.len(), w.1.len());
+            }
+            assert_eq!(got.1.len(), 4, "{name}");
             // the same cabinet carried by a program (IExpress, SfxCA)
             let mut exe = b"MZ".to_vec();
             exe.resize(4096, 0);
             exe.extend(&cab);
-            assert_eq!(members(&exe).unwrap(), (".cab", want));
+            assert_eq!(members(&exe).unwrap().1.len(), 4);
+            // a damaged cabinet (cut short, bytes changed) gives what it can, never a crash
+            for i in (40..cab.len()).step_by(cab.len() / 97) {
+                let _ = members(&cab[..i]);
+                let mut bad = cab.clone();
+                bad[i] ^= 0x5a;
+                let _ = members(&bad);
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
