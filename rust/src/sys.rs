@@ -50,11 +50,40 @@ pub fn is_signed(path: &Path) -> bool {
 pub fn motw(path: &Path) -> (bool, Option<String>) {
     let mut ads = path.as_os_str().to_owned();
     ads.push(":Zone.Identifier");
-    let Ok(text) = std::fs::read(&ads) else { return (false, None) };
+    let mut text = vec![];
+    // a few hundred bytes from a browser; anything can write gigabytes there
+    if std::fs::File::open(&ads).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 64 << 10), &mut text)).is_err() { return (false, None) }
     let text = String::from_utf8_lossy(&text);
     let web = text.lines().any(|l| matches!(l.trim(), "ZoneId=3" | "ZoneId=4"));
     let url = text.lines().find_map(|l| l.trim().strip_prefix("HostUrl=").map(str::to_string)).filter(|u| u.starts_with("http"));
     (web, url)
+}
+
+/// Opens a file to read it and then delete it through the same handle (`delete_open`): what goes is the
+/// file that was read, whatever its path leads to by then.
+pub fn open_to_delete(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().access_mode(windows_sys::Win32::Foundation::GENERIC_READ | windows_sys::Win32::Storage::FileSystem::DELETE).open(path)
+}
+
+/// Deletes an open file, read-only ones too; it is gone when the handle closes.
+pub fn delete_open(f: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let ex = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE };
+    let old = FILE_DISPOSITION_INFO { DeleteFile: true as _ }; // all that FAT disks know
+    unsafe {
+        SetFileInformationByHandle(f.as_raw_handle() as _, FileDispositionInfoEx, &ex as *const _ as *const c_void, size_of_val(&ex) as u32) != 0
+            || SetFileInformationByHandle(f.as_raw_handle() as _, FileDispositionInfo, &old as *const _ as *const c_void, size_of_val(&old) as u32) != 0
+    }
+}
+
+/// Where an open file really is, links and junctions resolved (`\\?\` form, as std::fs::canonicalize gives).
+pub fn final_path(f: &std::fs::File) -> Option<PathBuf> {
+    use std::os::windows::io::AsRawHandle;
+    let mut buf = vec![0u16; 32768];
+    let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW(f.as_raw_handle() as _, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+    (n > 0 && n < buf.len()).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])))
 }
 
 struct Handle(HANDLE);
@@ -92,7 +121,7 @@ pub fn running_programs() -> BTreeMap<PathBuf, Vec<u32>> {
 /// Executable path of a running process.
 pub fn image(pid: u32) -> Option<PathBuf> {
     let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-    let mut buf = [0u16; 1024];
+    let mut buf = vec![0u16; 32768]; // the longest path there is: a program deeper than the buffer would go unchecked
     let mut size = buf.len() as u32;
     (unsafe { QueryFullProcessImageNameW(h.0, 0, buf.as_mut_ptr(), &mut size) } != 0)
         .then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..size as usize])))
@@ -106,7 +135,8 @@ unsafe extern "system" {
 /// Command line of a running process (ProcessCommandLineInformation, Windows 8.1+; no admin needed for our own user).
 pub fn command_line(pid: u32) -> Option<String> {
     let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-    let mut buf = vec![0u64; 8192]; // 64 KB: a UNICODE_STRING header followed by the text it points to
+    // a UNICODE_STRING header and the text it points to, 64 KB at most: a padded command line must fit too
+    let mut buf = vec![0u64; 8192 + 8];
     let mut got = 0u32;
     if unsafe { NtQueryInformationProcess(h.0, 60, buf.as_mut_ptr() as *mut c_void, (buf.len() * 8) as u32, &mut got) } != 0 {
         return None;
@@ -169,6 +199,8 @@ impl Watchers {
 }
 
 /// Its thread ends when the folder can't be watched any more (deleted, handle gone bad): the caller restarts it.
+/// Windows drops all pending events when too many come at once, and reports a folder moved in as one event: the
+/// new files are then looked up on the disk.
 pub fn watch(root: PathBuf, subtree: bool, tx: crossbeam_channel::Sender<PathBuf>) -> std::thread::JoinHandle<()> {
     use windows_sys::Win32::Storage::FileSystem::*;
     std::thread::spawn(move || {
@@ -181,22 +213,36 @@ pub fn watch(root: PathBuf, subtree: bool, tx: crossbeam_channel::Sender<PathBuf
         }
         let h = Handle(h);
         let mut buf = vec![0u32; 16384]; // 64 KB (the limit for network folders), DWORD-aligned as required
-        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        // everything before this was reported; 2 s early, since file times are coarser than the clock
+        let now = || std::time::SystemTime::now() - std::time::Duration::from_secs(2);
+        let mut seen = now();
         loop {
             let mut got = 0u32;
             let ok = unsafe {
                 ReadDirectoryChangesW(h.0, buf.as_mut_ptr() as *mut c_void, (buf.len() * 4) as u32, subtree as i32,
                                       filter, &mut got, std::ptr::null_mut(), None)
             };
+            let back = now();
             if ok == 0 {
                 return;
             }
-            // shortcut: got == 0 means the buffer overflowed and events were lost; rescan the root if that shows up
+            if got == 0 {
+                // on a thread of its own: AppData can take minutes, and more events would be lost meanwhile
+                let (root, tx) = (root.clone(), tx.clone());
+                std::thread::spawn(move || {
+                    yield_to_user();
+                    files_since(&root, subtree, Some(seen)).all(|p| tx.send(p).is_ok())
+                });
+            }
             let mut off = 0usize;
             while got > 0 {
                 let info = unsafe { &*((buf.as_ptr() as *const u8).add(off) as *const FILE_NOTIFY_INFORMATION) };
                 let name = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), info.FileNameLength as usize / 2) };
-                if tx.send(root.join(std::ffi::OsString::from_wide(name))).is_err() {
+                let path = root.join(std::ffi::OsString::from_wide(name));
+                let new_dir = subtree && matches!(info.Action, FILE_ACTION_ADDED | FILE_ACTION_RENAMED_NEW_NAME)
+                    && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+                if new_dir && !files_since(&path, true, None).all(|p| tx.send(p).is_ok()) || tx.send(path).is_err() {
                     return;
                 }
                 if info.NextEntryOffset == 0 {
@@ -204,8 +250,19 @@ pub fn watch(root: PathBuf, subtree: bool, tx: crossbeam_channel::Sender<PathBuf
                 }
                 off += info.NextEntryOffset as usize;
             }
+            seen = back;
         }
     })
+}
+
+/// Files under `root` made or changed after `since` (all without it), links not followed. A copied or unpacked file
+/// keeps its old change time but gets a new creation time.
+/// shortcut: an old file moved here keeps both, so it is missed when events were dropped; the next scan finds it.
+fn files_since(root: &Path, subtree: bool, since: Option<std::time::SystemTime>) -> impl Iterator<Item = PathBuf> {
+    walkdir::WalkDir::new(root).max_depth(if subtree { usize::MAX } else { 1 }).into_iter().flatten()
+        .filter(move |e| e.file_type().is_file() && since.is_none_or(|t| e.metadata()
+            .is_ok_and(|m| m.created().is_ok_and(|c| c >= t) || m.modified().is_ok_and(|c| c >= t))))
+        .map(|e| e.into_path())
 }
 
 /// Processes that have `path` open right now (Restart Manager), with their executable when we may see it.
@@ -425,7 +482,8 @@ pub fn reg_string(machine: bool, path: &str, name: &str) -> Option<String> {
         RegGetValueW(hive(machine), wide(path).as_ptr(), wide(name).as_ptr(), RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
                      std::ptr::null_mut(), buf.as_mut_ptr() as *mut c_void, &mut size)
     };
-    let s = String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]);
+    // up to the NUL: for a value with %variables% the size Windows gives is more than the text
+    let s = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
     (r == 0 && !s.trim().is_empty()).then_some(s)
 }
 
@@ -554,7 +612,8 @@ pub fn remove_autostart_of(file: &Path) -> Vec<(String, String, String, String)>
 /// Puts back an entry removed by remove_autostart_of.
 pub fn add_autostart(root: &str, path: &str, name: &str, cmd: &str) {
     let w = wide(cmd);
-    unsafe { RegSetKeyValueW(root_key(root), wide(path).as_ptr(), wide(name).as_ptr(), REG_SZ, w.as_ptr() as *const c_void, (w.len() * 2) as u32) };
+    let kind = if cmd.contains('%') { REG_EXPAND_SZ } else { REG_SZ }; // Windows expands %APPDATA% only in the first
+    unsafe { RegSetKeyValueW(root_key(root), wide(path).as_ptr(), wide(name).as_ptr(), kind, w.as_ptr() as *const c_void, (w.len() * 2) as u32) };
 }
 
 /// Where Windows really keeps Downloads, Desktop and Startup (users often move Downloads to another drive).
