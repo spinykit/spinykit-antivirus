@@ -220,9 +220,23 @@ pub fn check_pdf(data: &[u8], parts: &Pdf) -> Vec<String> {
     if hidden_link(data) || hidden_link(&parts.inflated) {
         out.push("Suspicious document: PDF hides a link's address".into());
     }
+    let ip_link = |d: &[u8]| d.windows(4).enumerate().filter(|(_, w)| *w == b"/URI")
+        .any(|(i, _)| crate::script::bare_ip(&String::from_utf8_lossy(&d[i..(i + 60).min(d.len())])));
+    if ip_link(data) || ip_link(&parts.inflated) {
+        out.push("Suspicious document: PDF links to a server that has only a number, no name".into());
+    }
+    let program_link = |d: &[u8]| d.windows(4).enumerate().filter(|(_, w)| *w == b"/URI").any(|(i, _)| {
+        let t = String::from_utf8_lossy(&d[i..(i + 400).min(d.len())]).to_lowercase();
+        let url = t.split_once('(').and_then(|(_, r)| r.split(')').next()).unwrap_or("").split(['?', '#']).next().unwrap_or("").to_string();
+        url.starts_with("http") && [".exe", ".msi", ".scr", ".hta", ".vbs", ".bat", ".iso", ".lnk"].iter().any(|e| url.ends_with(e))
+    });
     // a phishing lure: one page that is only a picture (a fake "view document" button) with a web link, no text
     let names = |key: &[u8]| [data, &parts.inflated[..]].iter().map(|d| d.windows(key.len() + 1)
         .filter(|w| w.starts_with(key) && !w[key.len()].is_ascii_alphanumeric()).count()).sum::<usize>();
+    // a manual may link to its program; a page or two that do nothing else are a lure
+    if (1..=2).contains(&names(b"/Page")) && (program_link(data) || program_link(&parts.inflated)) {
+        out.push("Suspicious document: Short PDF that links straight to a program".into());
+    }
     if names(b"/Page") == 1 && names(b"/Image") > 0 && names(b"/URI") > 0 && names(b"/Font") == 0 {
         out.push("Suspicious document: PDF is only a picture with a web link (phishing lure)".into());
     }
@@ -311,6 +325,13 @@ fn lnk(data: &[u8]) -> Vec<String> {
         } else if a.contains("hidden") || args.len() > 1024 {
             out.push(format!("Suspicious shortcut: runs {host} {}", if a.contains("hidden") { "in a hidden window" } else { "with padded arguments" }));
         }
+    }
+    // the command written as hex and decoded on the way: hidden from anyone who looks at the shortcut
+    if a.split(|c: char| !c.is_ascii_hexdigit()).any(|r| r.len() >= 100) {
+        out.push("Suspicious shortcut: hides its command as hex text".into());
+    }
+    if t.contains("msiexec") && a.contains("\\\\") && ["/q", "-q"].iter().any(|k| a.contains(k)) {
+        out.push("Suspicious shortcut: silently installs a program from another computer".into());
     }
     out.extend(crate::script::check(format!("{target} {args}").as_bytes()));
     out

@@ -616,7 +616,7 @@ pub fn load_sigs(dir: &Path, deep: bool) -> Sigs {
     }
     let clam = Clam::open(&folder).ok();
     let ver = format!("{}|{}", meta["rules"].as_str().unwrap_or(""), if clam.is_some() { meta["clam"].as_str().unwrap_or("") } else { "" });
-    let ver = if deep.is_empty() { ver } else if parts < all { format!("{ver}|deep{parts}") } else { ver + "|deep" } + "|b5"; // b5: behaviour.yar, normalized-text rules and program model version, bump on change // cached hits from a lighter scan don't count
+    let ver = if deep.is_empty() { ver } else if parts < all { format!("{ver}|deep{parts}") } else { ver + "|deep" } + "|b7"; // b6: behaviour.yar, script rules, normalized-text rules and program model version, bump on change // cached hits from a lighter scan don't count
     let (norm, member) = if deep.is_empty() { (None, None) } else { (load("text.yrx"), load("member.yrx")) };
     let changed = changed.into_inner();
     Sigs { known, rules, deep, norm, member, clam, ver, changed }
