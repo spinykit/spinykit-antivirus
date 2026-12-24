@@ -136,10 +136,19 @@ impl App {
     }
 
     /// Something the user should see while the window may be minimized: a toast in the page, an entry on the
-    /// Notifications page, and a flashing taskbar button. A background-scan summary also plays the system sound.
+    /// Notifications page, and a flashing taskbar button; a threat also makes a Windows notification. A background-scan summary also plays the system sound.
     fn alert(&self, items: Vec<Value>, summary: Option<String>) {
         if !items.is_empty() {
             self.js("realtime", &[json!(items)]);
+            // one pop-up per 10 s: a program that drops dozens of bad files must not queue dozens; the page lists them all
+            static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+            if let Some((title, text)) = threat_toast(&items) {
+                let mut last = LAST.lock().unwrap();
+                if last.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+                    *last = Some(Instant::now());
+                    self.notify(&title, &text);
+                }
+            }
         }
         let mut all = items;
         if let Some(s) = &summary {
@@ -771,6 +780,24 @@ fn log_event(msg: &str) {
 
 fn risky(ext: &str) -> bool {
     engine::wants_yara(ext, &[]) && !matches!(ext, "" | ".tmp" | ".dat" | ".bin")
+}
+
+/// The Windows notification for what background protection found; None without a threat (suspicious files only flash
+/// the taskbar button).
+fn threat_toast(items: &[Value]) -> Option<(String, String)> {
+    let threats: Vec<_> = items.iter().filter(|i| i[0] == "threat").collect();
+    let (name, path) = (threats.first()?[1].as_str()?, threats[0][2].as_str()?);
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    Some((if threats.len() == 1 { "Threat found".into() } else { format!("{} threats found", threats.len()) }, format!("{file}: {name}")))
+}
+
+#[test]
+fn a_threat_makes_a_windows_notification() {
+    let bad = json!(["threat", "Emotet (file quarantined)", "C:\\Users\\a\\bad.exe"]);
+    let odd = json!(["suspicious", "Suspicious script", "C:\\a.js"]);
+    assert_eq!(threat_toast(&[odd.clone(), bad.clone()]), Some(("Threat found".into(), "bad.exe: Emotet (file quarantined)".into())));
+    assert_eq!(threat_toast(&[bad.clone(), bad]).unwrap().0, "2 threats found");
+    assert_eq!(threat_toast(&[odd]), None);
 }
 
 /// Where the ransomware decoys live: Documents and Desktop (under SPINYKIT_HOME in UI tests).
