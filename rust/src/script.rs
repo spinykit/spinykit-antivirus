@@ -68,7 +68,31 @@ const RULES: &[(&str, bool, &[&str])] = &[
     ("Reads all saved Windows passwords", false, &["advapi32", "credenumerate"]),
     // ChromeLoader & co.: a task or shortcut starts the browser with an extension that is in no store
     ("Starts the browser with a hidden extension", false, &["--load-extension"]),
+    // Get-Command finds Invoke-Expression by a wildcard, so its name is never written
+    ("Hides Invoke-Expression behind a wildcard", false, &["gcm i*"]),
+    ("Hides Invoke-Expression behind a wildcard", false, &["get-command i*"]),
+    ("Loads a hidden program into memory", false, &["assembly]::'load'"]),
+    // the class name in front of FromBase64String is itself decoded at run time
+    ("Hides the names of what it calls", false, &["-as [type])::frombase64string"]),
+    ("Runs code it decodes at run time", false, &["frombase64string", "-bxor"]),
+    // a function type built on the fly: how scripts call Windows functions to start shellcode
+    ("Calls Windows functions from memory", false, &["multicastdelegate", "definetype"]),
+    // runs what the server sends and returns the output
+    ("Takes commands from another computer", false, &["iex", "2>&1", "out-string"]),
+    ("Takes commands from another computer", false, &["invoke-expression", "2>&1", "out-string"]),
+    ("Runs code kept in another file", false, &["iex([io.file]", "bypass"]),
+    ("Runs itself again as a hidden script", false, &["wscript", "//e:jscript", "//b"]),
+    ("Installs a remote-control program", false, &["screenconnect.clientsetup", "http"]),
 ];
+
+/// A web address that is a bare public IP: real downloads have names, throwaway malware servers often don't.
+pub(crate) fn bare_ip(t: &str) -> bool {
+    t.match_indices("://").any(|(i, _)| {
+        let host: String = t[i + 3..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| !(ip.is_private() || ip.is_loopback() || ip.is_link_local()
+            || ip.is_unspecified() || ip.is_documentation() || ip.octets()[0] >= 224))
+    })
+}
 
 pub(crate) fn base64(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| match c {
@@ -191,7 +215,8 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
             let arg: String = t[i + 4..].chars().take_while(|&c| c != ')' && c != '\n').take(60).collect();
             arg.contains('+') || arg.contains(" xor ") || arg.contains('-')
         });
-        let chr_xor = t.match_indices("chr(").any(|(i, _)| t[i + 4..].chars().take_while(|&c| c != ')' && c != '\n').take(60).collect::<String>().contains(" xor "));
+        // the rest of the line, not up to the first ")": Chr(CLng("&H" & Mid(a, i, 2)) Xor Asc(...))
+        let chr_xor = t.match_indices("chr(").any(|(i, _)| t[i + 4..].chars().take_while(|&c| c != '\n').take(60).collect::<String>().contains(" xor "));
         // CreateObject(decode("...")): the object's name never appears in the file
         let hidden_object = t.match_indices("createobject(").any(|(i, _)| {
             let rest = &t[i + 13..];
@@ -211,10 +236,11 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         runs_decoded = (execute && (chr_math || reversed || built >= 15 || reads_itself)) || chr_xor || hidden_object || reversed || split_execute;
         // crypter-made names: Dim TempTarget4049, FlatQueue9477 — every one CamelCase words plus digits
         let names: Vec<&str> = raw.lines().map(str::trim_start).filter(|l| l.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("dim ")))
-            .flat_map(|l| l[4..].split(',')).map(|n| n.trim().split('(').next().unwrap_or("")).filter(|n| !n.is_empty()).collect();
+            .flat_map(|l| l[4..].split(',')).map(|n| n.trim().split(['(', ' ', ':']).next().unwrap_or("")).filter(|n| !n.is_empty()).collect();
         let made = names.iter().filter(|n| {
             let word = n.trim_end_matches(|c: char| c.is_ascii_digit());
             let digits = n.len() - word.len();
+            let word = word.strip_prefix('q').unwrap_or(word); // qFirstHeader3434: the same crypter, a later version
             (2..=5).contains(&digits) && word.chars().filter(char::is_ascii_uppercase).count() >= 2
                 && word.starts_with(|c: char| c.is_ascii_uppercase()) && word.chars().all(|c| c.is_ascii_alphabetic())
         }).count();
@@ -246,9 +272,72 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         let bom = data.starts_with(&[0xff, 0xfe]) || data.starts_with(&[0xc3, 0xbf, 0xc3, 0xbe]);
         // %alphabet:~12,1% one letter at a time
         let picked = t.matches(":~").count();
-        generated = chopped >= 100 || bom || picked >= 60;
+        // @EcHo oFf, If, sEt: commands in random case
+        let random_case = raw.lines().filter_map(|l| l.trim_start_matches(['@', ' ', '\t', '(']).split([' ', '.', '/', '(']).next())
+            .filter(|w| ["echo", "set", "goto", "start", "call", "copy", "exit", "setlocal", "for"].contains(&w.to_ascii_lowercase().as_str())
+                && w[1..].contains(|c: char| c.is_ascii_uppercase()) && w.contains(|c: char| c.is_ascii_lowercase()) && *w != "SetLocal").count();
+        generated = chopped >= 100 || bom || picked >= 60 || random_case >= 5;
     }
     let mut out = vec![];
+    // Windows Script Host code, not a web page's: only it reaches the shell and the disk
+    let host = ["wscript.", "scripting.filesystemobject", "winmgmts:", "expandenvironmentstrings"].iter().any(|k| t.contains(k));
+    let web_type = matches!(ext, ".js" | ".jse");
+    // (1806-1747),(-5444+5583),...: numbers written as sums to hide a payload
+    let sums = t.split('(').filter(|p| {
+        let Some((sum, _)) = p.split_once(')') else { return false };
+        sum.strip_prefix('-').unwrap_or(sum).split_once(['+', '-'])
+            .is_some_and(|(a, b)| [a, b].iter().all(|n| (1..=6).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit())))
+    }).count();
+    generated |= sums >= 30 && (host || !web_type);
+    if ext == ".hta" || (web_type && host) {
+        // obfuscator.io's loop that shuffles its table of strings, and payloads in one line of 100 KB
+        generated |= (t.contains("while(!![])") && t.contains("parseint(")) 
+            || (["activexobject(", "createobject(", "wscript."].iter().any(|k| t.contains(k)) && t.lines().any(|l| l.len() > 100_000));
+        // ActiveXObject(names[0]): the object's name comes from a decoded list
+        runs_decoded |= host && t.match_indices("activexobject(").any(|(i, k)| {
+            let rest = &t.as_bytes()[i + k.len()..];
+            let name = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_' || **c == b'$').count();
+            // or from a decoder fed with numbers: ActiveXObject(f([12,34],5,6))
+            let list = rest.get(name..).unwrap_or_default();
+            name > 0 && list.strip_prefix(b"([").or(list.strip_prefix(b"[")).and_then(|l| l.first()).is_some_and(u8::is_ascii_digit)
+        });
+    }
+    // x += "12,34,": the hidden program appended line by line as numbers
+    runs_decoded |= (web_type || ext == ".hta") && t.contains("activexobject(") && t.lines().filter(|l| {
+        l.split_once("+= \"").is_some_and(|(_, v)| v.starts_with(|c: char| c.is_ascii_digit()) && v.contains(','))
+    }).count() >= 50;
+    // a tiny .hta that only starts something and closes its own window
+    if ext == ".hta" && t.len() < 8192 && t.contains("createobject(") && t.contains("close(")
+        && ["xmlhttp", ".exec", ".run", "shellexecute"].iter().any(|k| t.contains(k)) {
+        out.push("Suspicious script: Runs something and closes its window".to_string());
+    }
+    if ext == ".ps1" {
+        // most of the script is one gzip blob in base64
+        let blob = raw.split(|c: char| !(c.is_ascii_alphanumeric() || "+/=".contains(c))).filter(|r| r.starts_with("H4sI")).map(str::len).max();
+        runs_decoded |= blob.is_some_and(|n| n > 1000 && n * 2 > raw.len());
+        generated |= t.matches("-bxor").count() >= 100; // every string has its own decoder
+    }
+    if matches!(ext, ".bat" | ".cmd") {
+        // echo <base64> >> file, line after line: a program typed out as text
+        let typed = t.lines().filter_map(|l| l.trim_start().trim_start_matches(['(', '@', '>']).strip_prefix("echo "))
+            .filter(|l| l.bytes().take_while(|c| c.is_ascii_alphanumeric() || b"+/=".contains(c)).count() >= 60).count();
+        if typed >= 50 {
+            out.push("Suspicious script: Writes a file hidden in base64".to_string());
+        }
+        generated |= t.contains("if %~z0 lss "); // stops when a sandbox cut the file short
+    }
+    let fetches = ["curl", "wget", "iwr ", "irm ", "invoke-webrequest", "invoke-restmethod", "webclient", "xmlhttp", "winhttp",
+        "bitsadmin", "-urlcache", "start-bitstransfer", "mshta", "msiexec", "webrequest", "httpclient", "net.sockets"];
+    // .pyc: Python's own network tests are full of such addresses
+    if (host || !web_type) && ext != ".pyc" && bare_ip(&t) && fetches.iter().any(|k| t.contains(k)) {
+        out.push("Suspicious script: Connects to a server that has only a number, no name".to_string());
+    }
+    // the classic downloader, however far apart its lines are
+    let downloader = matches!(ext, ".vbs" | ".js" | ".jse" | ".wsf" | ".hta") && (t.contains("xmlhttp") || t.contains("winhttprequest"))
+        && t.contains("adodb.stream") && t.contains(".savetofile") && [".run", ".exec", "shellexecute"].iter().any(|k| t.contains(k));
+    if downloader {
+        out.push("Suspicious script: Downloads and runs code".to_string());
+    }
     // Windows Script Host JavaScript (not a web page's): only it reaches the shell, the disk and the network
     if matches!(ext, ".js" | ".jse" | ".wsf" | ".hta") && ["activexobject", "wscript.", "executionpolicy"].iter().any(|k| t.contains(k)) {
         // CreateObject(String.fromCharCode(0x57, ...)): the object's name never appears in the file
@@ -261,7 +350,7 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         runs_decoded |= built >= 15 && t.contains("eval(");
         // obfuscator.io's _0x4b07 names, or String['\x66r'+'omC'+'harCode']: code a generator wrote
         generated |= t.matches("_0x").count() >= 50 || t.matches("['\\x").count() >= 10;
-        if (t.contains("xmlhttp") || t.contains("winhttprequest")) && t.contains(".run(") && t.contains("powershell") {
+        if !downloader && (t.contains("xmlhttp") || t.contains("winhttprequest")) && t.contains(".run(") && t.contains("powershell") {
             out.push("Suspicious script: Downloads and runs code".to_string());
         }
     }
