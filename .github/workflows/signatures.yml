@@ -2,12 +2,17 @@
 # ready rules instead of compiling them (~2 GB RAM, minutes) on every user's PC.
 name: signatures
 on:
-  schedule: [{ cron: "17 */6 * * *" }]
+  schedule:
+    - cron: "17 */6 * * *"
+    - cron: "41 3 * * 1" # ClamAV, see the clamav job
   workflow_dispatch:
+    inputs:
+      build: { type: choice, options: [signatures, clamav], default: signatures, description: What to build }
 permissions:
   contents: write
 jobs:
   build:
+    if: github.event.schedule == '17 */6 * * *' || inputs.build == 'signatures'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,3 +50,52 @@ jobs:
         run: |
           gh release view signatures || gh release create signatures --title "Signatures (automatic, not a download)" --notes "The app downloads this bundle by itself every day. To install Spinykit, use the latest release instead." --prerelease
           gh release upload signatures signatures.zip* --clobber
+
+  # ClamAV's signatures (GPL-2.0) as a download of their own. Off until the repository variable PUBLISH_CLAMAV is
+  # "true"; until then a manual run only keeps workflow artifacts. Weekly, because users download all of it again
+  # for each new version and ClamAV's daily changes are tiny (fresh.yml covers new malware by hash).
+  clamav:
+    if: inputs.build == 'clamav' || (github.event.schedule == '41 3 * * 1' && vars.PUBLISH_CLAMAV == 'true')
+    runs-on: windows-latest
+    permissions: { contents: read } # cvdupdate comes from PyPI: this job gets no secrets and can't publish
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - run: pip install cvdupdate==1.2.0
+      - run: cargo build --release
+        working-directory: rust
+      - name: Build ClamAV bundle
+        shell: pwsh
+        env:
+          SPINYKIT_BUILD: "1"
+          SPINYKIT_DATA: ${{ runner.temp }}\sig
+        run: |
+          New-Item -ItemType Directory $env:SPINYKIT_DATA -Force | Out-Null
+          cmd /c "rust\target\release\spinykit.exe --update > update.txt 2>&1"
+          $out = Get-Content update.txt -Raw
+          if ($out) { throw "update failed: $out" }
+          Get-Content "$env:SPINYKIT_DATA\version.json"
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item "$env:SPINYKIT_DATA\clamav-*.zip", "$env:SPINYKIT_DATA\clamav-*.txt", "$env:SPINYKIT_DATA\clamav\main.cvd", "$env:SPINYKIT_DATA\clamav\daily.cvd" out
+          Get-ChildItem $env:SPINYKIT_DATA, out | Format-Table Name, Length
+          if (-not (Test-Path out\clamav-*.zip)) { throw "no ClamAV bundle" }
+      - uses: actions/upload-artifact@v4
+        with: { name: clamav, path: out, retention-days: 3 }
+  publish-clamav:
+    needs: clamav
+    if: vars.PUBLISH_CLAMAV == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: clamav, path: out }
+      - name: Sign
+        env: { SIGNING_KEY: "${{ secrets.SIGNING_KEY }}" }
+        run: for f in out/clamav-*; do sh tools/sign.sh "$f"; done
+      - name: Publish # the version file last: it makes apps fetch the zip. The .cvd files are the source the GPL asks for
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release upload signatures out/clamav-*.zip.signed out/*.cvd --clobber
+          gh release upload signatures out/clamav-*.txt.signed --clobber

@@ -4,13 +4,15 @@ Spinykit Antivirus is GPL-3.0. It downloads signatures from these sources at upd
 
 | Source | What we use | License |
 |---|---|---|
-| [ClamAV](https://www.clamav.net) | Malware signature databases (downloaded, converted on the PC) | GPL-2.0 |
+| [ClamAV](https://www.clamav.net) | Malware signature databases (converted to hash tables and YARA-X rules, on the PC or by our workflow) | GPL-2.0 |
 | [YARA Forge](https://github.com/YARAHQ/yara-forge) | Curated YARA rule packages | GPL-3.0 (rule sets keep their own licenses) |
 | [abuse.ch MalwareBazaar](https://bazaar.abuse.ch) | Recent malware hashes | CC0 |
 | [abuse.ch URLhaus](https://urlhaus.abuse.ch) | Malware download addresses | CC0 |
 | [romainmarcoux/malicious-hash](https://github.com/romainmarcoux/malicious-hash) | Malware hash lists | MIT |
 | [mthcht/awesome-lists](https://github.com/mthcht/awesome-lists) | Known-bad browser extensions | MIT |
 | [CIRCL hashlookup](https://hashlookup.circl.lu) | Optional cloud lookup of program hashes | Free public service |
+
+ClamAV's signatures are never part of the app or of `signatures.zip`. When published, they are files of their own on the [signatures release](https://github.com/spinykit/spinykit-antivirus/releases/tag/signatures): `clamav-*.zip.signed`, with the GPL-2.0 text and a source note inside, next to the unchanged `main.cvd` and `daily.cvd` they are made from.
 
 ## Libraries
 
