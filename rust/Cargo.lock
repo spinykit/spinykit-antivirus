@@ -3584,6 +3584,7 @@ dependencies = [
  "hex",
  "md-5",
  "memmap2",
+ "p256",
  "png",
  "redb",
  "rfd",

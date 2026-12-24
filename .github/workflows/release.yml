@@ -6,13 +6,19 @@ on:
 permissions:
   contents: write
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
   installer:
+    needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
+      - name: Signing key present
+        shell: bash
+        run: grep -q "BEGIN PUBLIC KEY" rust/src/bundle.pub.pem || { echo "::error::No signing key yet, run tools/signing-key.sh"; exit 1; }
       - run: cargo build --release
         working-directory: rust
       - name: Installer

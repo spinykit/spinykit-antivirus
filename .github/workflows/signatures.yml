@@ -35,8 +35,13 @@ jobs:
           $files = 'hashes.txt','rules.yrx','extended.yrx','extensions.txt','urlhaus.txt','version.json' |
             ForEach-Object { Join-Path $env:SPINYKIT_DATA $_ } | Where-Object { Test-Path $_ }
           Compress-Archive $files signatures.zip -Force
-      - name: Publish
+      - name: Sign
+        shell: bash
+        env: { SIGNING_KEY: "${{ secrets.SIGNING_KEY }}" }
+        run: if [ -n "$SIGNING_KEY" ]; then sh tools/sign.sh signatures.zip; fi
+      - name: Publish # the unsigned file is what app versions up to 0.5.0 download
+        shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gh release view signatures || gh release create signatures --title "Signatures (automatic, not a download)" --notes "The app downloads this bundle by itself every day. To install Spinykit, use the latest release instead." --prerelease
-          gh release upload signatures signatures.zip --clobber
+          gh release upload signatures signatures.zip* --clobber

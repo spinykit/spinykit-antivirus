@@ -130,6 +130,22 @@ pub fn add_ignore(sha256: &str, file: &Path) -> io::Result<()> {
     write_json(file, &json!(all))
 }
 
+pub fn remove_ignore(entry: &str, file: &Path) -> io::Result<()> {
+    let mut all: BTreeSet<String> = load_ignore(file).into_iter().collect();
+    all.remove(entry);
+    write_json(file, &json!(all))
+}
+
+/// How a folder the user excluded from scans is written on the ignore list.
+pub fn dir_entry(dir: &Path) -> String {
+    format!("dir:{}", dir.to_string_lossy().to_lowercase())
+}
+
+/// The excluded folders `path` is in (or is).
+pub fn excluded_by<'a>(path: &'a Path, ignored: &'a HashSet<String>) -> impl Iterator<Item = String> + 'a {
+    path.ancestors().map(dir_entry).filter(|d| ignored.contains(d))
+}
+
 // --- real-time watch ----------------------------------------------------------------------
 
 pub const PARTIAL: &[&str] = &[".crdownload", ".part", ".partial", ".download", ".tmp"]; // browsers still writing

@@ -70,6 +70,7 @@ struct App {
     settings: Mutex<Value>,
     notes: Mutex<()>, // notifications.json is written from several threads
     proxy: Mutex<EventLoopProxy<UserEvent>>,
+    open: Mutex<Option<String>>, // a path from Explorer's "Scan with Spinykit", until the page picks it up
 }
 
 impl App {
@@ -227,6 +228,19 @@ impl App {
                 Some(dir) => self.start(dir.to_string_lossy().into(), false),
                 None => json!(false),
             },
+            "opened" => json!(self.open.lock().unwrap().take()),
+            "scan_path" => self.start(arg(0), false),
+            "excludes" => {
+                let mut dirs: Vec<String> = store::load_ignore(&data_dir().join("ignore.json")).iter()
+                    .filter_map(|i| i.strip_prefix("dir:")).map(String::from).collect();
+                dirs.sort();
+                json!(dirs)
+            }
+            "exclude_add" => match rfd::FileDialog::new().pick_folder() {
+                Some(dir) => result(store::add_ignore(&store::dir_entry(&dir), &data_dir().join("ignore.json")).map(|_| json!({"ok": true}))),
+                None => json!({"ok": true}),
+            },
+            "exclude_remove" => result(store::remove_ignore(&format!("dir:{}", arg(0)), &data_dir().join("ignore.json")).map(|_| json!({"ok": true}))),
             "stop" => {
                 self.stop.store(true, Relaxed);
                 Value::Null
@@ -300,8 +314,8 @@ impl App {
                 self.js("progress", &[json!(0), json!("Listing every file on your disks…")]);
                 Box::new(engine::walk(sys::fixed_drives()))
             }
-            dir if std::path::Path::new(dir).is_dir() => Box::new(engine::walk(vec![dir.into()])),
-            dir => return self.js("done", &[json!(0), json!(format!("Folder not found: {dir}"))]),
+            path if std::path::Path::new(path).exists() => Box::new(engine::walk(vec![path.into()])), // a folder or one file
+            path => return self.js("done", &[json!(0), json!(format!("Not found: {path}"))]),
         };
         // Stop pressed while signatures loaded or programs were listed: end now, not after the walk starts
         if self.stop.load(Relaxed) {
@@ -309,7 +323,11 @@ impl App {
         }
         let _ = std::fs::remove_file(data_dir().join("cache.redb")); // the JSON-era cache: over 1 GB after a full scan
         let mut cache = Cache::open(&data_dir().join("scan.redb"));
-        let ignored = store::load_ignore(&data_dir().join("ignore.json"));
+        let mut ignored = store::load_ignore(&data_dir().join("ignore.json"));
+        // the user asked for exactly this file or folder: an exclusion around it must not make it look clean
+        for e in store::excluded_by(std::path::Path::new(what), &ignored.clone()) {
+            ignored.remove(&e);
+        }
         let mut flagged = HashSet::new();
         let got = std::cell::RefCell::new(vec![]); // findings, for Notifications when `auto`
         let emit = |kind: &str, name: &str, path: &str| {
@@ -726,6 +744,22 @@ fn deep_check(files: &[(PathBuf, bool)]) -> Option<Vec<(PathBuf, String, Vec<eng
     }).collect())
 }
 
+/// One Spinykit per data folder. The first one gets the lock (held until it exits); a later one hands its request
+/// (a path to scan, or empty: just show the window) to the first through a file in `open` and gets None.
+fn only_instance(request: Option<&str>) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(data_dir().join("open"));
+    let lock = std::fs::File::create(data_dir().join("instance.lock")).ok()?;
+    if !matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+        return Some(lock);
+    }
+    if let Some(r) = request {
+        let tmp = data_dir().join(format!("open-{}.tmp", std::process::id()));
+        // renamed in, so the first one never reads half a path
+        let _ = std::fs::write(&tmp, r).and_then(|_| std::fs::rename(&tmp, data_dir().join("open").join("request")));
+    }
+    None
+}
+
 fn main() -> wry::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--check") {
         check_mode();
@@ -735,6 +769,9 @@ fn main() -> wry::Result<()> {
         if let Err(e) = update::update_signatures(&data_dir()) { println!("{e}") }
         return Ok(());
     }
+    let minimized = std::env::args().any(|a| a == "--minimized");
+    let scan = std::env::args().skip_while(|a| a != "--scan").nth(1);
+    let Some(_instance) = only_instance((!minimized).then_some(scan.as_deref().unwrap_or(""))) else { return Ok(()) };
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let mut settings = json!({"cloud": false, "realtime": true, "daily": true, "last_quick": 0, "usb": true, "weekly": false, "last_full": 0});
     if let Value::Object(saved) = read_json(&data_dir().join("settings.json")) {
@@ -746,7 +783,24 @@ fn main() -> wry::Result<()> {
     let app = Arc::new(App {
         sigs: Mutex::new(None), loaded: Condvar::new(), busy: Mutex::new(()), stop: AtomicBool::new(false),
         settings: Mutex::new(settings), notes: Mutex::new(()), proxy: Mutex::new(event_loop.create_proxy()),
+        open: Mutex::new(scan),
     });
+    {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let request = data_dir().join("open").join("request");
+            let _ = std::fs::remove_file(&request); // left by a run that ended before reading it
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let _watch = sys::watch(data_dir().join("open"), false, tx);
+            for _ in rx {
+                let Ok(path) = std::fs::read_to_string(&request) else { continue }; // the event of our own delete
+                let _ = std::fs::remove_file(&request);
+                *app.open.lock().unwrap() = Some(path).filter(|p| !p.is_empty());
+                app.send(UserEvent::Show);
+                app.js("open", &[]);
+            }
+        });
+    }
     let _ = std::fs::remove_file(data_dir().join("cache.json")); // old Python in-RAM cache
     // archive scratch files of scans that were killed mid-file; an hour old so a running --check keeps its own
     for e in std::fs::read_dir(data_dir()).into_iter().flatten().flatten() {
@@ -801,7 +855,6 @@ fn main() -> wry::Result<()> {
     }
 
     sys::register_app_id(&data_dir(), include_bytes!("../../assets/icon.png"));
-    let minimized = std::env::args().any(|a| a == "--minimized");
     let window = WindowBuilder::new()
         .with_title("Spinykit Antivirus")
         .with_theme(Some(tao::window::Theme::Dark))

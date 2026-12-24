@@ -1,0 +1,18 @@
+# Runs the tests on every push; release.yml runs the same job before it builds an installer.
+name: tests
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - run: cargo test --release
+        working-directory: rust

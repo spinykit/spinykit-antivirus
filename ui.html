@@ -360,6 +360,10 @@
       <label class="toggle"><div><b>Scan USB drives</b><small>Check USB sticks, SD cards and external disks when they are plugged in.</small></div><input type="checkbox" id="usb"><span class="switch"></span></label>
       <label class="toggle"><div><b>Cloud check</b><small>Ask CIRCL hashlookup about programs. Only SHA-1 hashes are sent, never files.</small></div><input type="checkbox" id="cloud"><span class="switch"></span></label>
     </div>
+    <div class="group"><h2>Skipped folders</h2>
+      <div class="toggle src"><div><b>Never check these folders</b><small>For folders you trust that slow scans down or cause false alarms. Malware in them will not be found.</small></div><button class="btn ghost" id="exAdd" type="button">Add folder</button></div>
+      <div id="exList"></div>
+    </div>
     <div class="group"><h2>Schedule</h2>
       <label class="toggle"><div><b>Daily scan</b><small>Run a quick scan when the app opens and the last one is over a day old.</small></div><input type="checkbox" id="daily"><span class="switch"></span></label>
       <label class="toggle"><div><b>Weekly full scan</b><small>Run a full scan when the last one is over a week old and no other scan is running.</small></div><input type="checkbox" id="weekly"><span class="switch"></span></label>
@@ -583,7 +587,7 @@
     },
     updated(info, error) {
       $('upd').classList.remove('busy');
-      for (const id of ['quick', 'full', 'custom']) $(id).disabled = false;
+      for (const id of ['quick', 'full', 'custom']) $(id).disabled = document.body.className === 'scanning';
       showInfo(info);
       if (error) log('bad', '[fail]', `Update failed: ${error}`);
       else log('ok', '[ ok ]', `Signatures updated · ${(info.hashes + (info.clam || 0)).toLocaleString()} signatures · ${(info.rules + (info.deep || 0)).toLocaleString()} rules (${info.release})`);
@@ -592,6 +596,15 @@
       toast(`Spinykit <em class="ok">${tag}</em> is out`, 'A newer version is ready. Your settings and quarantine stay.', [
         ['Download', '', () => api().open_url('https://github.com/spinykit/spinykit-antivirus/releases/latest/download/SpinykitSetup.exe')],
       ], 'info');
+    },
+    // Explorer's "Scan with Spinykit": the engine keeps the path until we ask for it
+    async open() {
+      const path = await api().opened();
+      if (!path) return false;
+      if (document.body.className === 'scanning') { toast('A scan is already running', `Try again when it ends: ${path}`, [], 'info'); return true; }
+      show('scanView');
+      start(() => api().scan_path(path), path);
+      return true;
     },
     realtime(findings) {
       for (const [kind, name, path] of findings) findingRow(kind, name, path, '[live]');
@@ -694,7 +707,24 @@
     requestAnimationFrame(() => requestAnimationFrame(() => v.classList.remove('enter')));
     if (id === 'qView') renderQuarantine(await api().quarantine_list());
     if (id === 'nView' || id === 'iView') loadNotes();
+    if (id === 'sView') renderExcludes();
   }
+
+  async function renderExcludes() {
+    const list = $('exList');
+    const dirs = await api().excludes();
+    list.innerHTML = '';
+    for (const dir of dirs) {
+      const row = document.createElement('div');
+      row.className = 'toggle src';
+      row.innerHTML = '<div><small></small></div><button class="btn ghost" type="button">Remove</button>';
+      row.querySelector('small').textContent = dir;
+      row.querySelector('button').setAttribute('aria-label', `Remove ${dir}`);
+      row.querySelector('button').onclick = async () => excluded(await api().exclude_remove(dir));
+      list.append(row);
+    }
+  }
+  const excluded = res => res.ok ? renderExcludes() : toast('Could not do that', res.error, [], 'info');
 
   function renderQuarantine(items) {
     const list = $('qlist');
@@ -856,12 +886,14 @@
     for (const k of ['cloud', 'realtime', 'daily', 'weekly', 'usb', 'autostart']) $(k).onchange = e => { api().set_option(k, e.target.checked); if (k === 'realtime') showRealtime(e.target.checked); };
     for (const a of document.querySelectorAll('[data-url]')) a.onclick = () => api().open_url(a.dataset.url);
     $('tourAgain').onclick = tour;
+    $('exAdd').onclick = async () => excluded(await api().exclude_add());
     for (const a of document.querySelectorAll('nav a[data-view]')) a.onclick = () => show(a.dataset.view);
     for (const id of ['quick', 'full', 'custom']) $(id).disabled = false;
     if (info.stale) update();                 // signatures older than a day, or never downloaded
     // scheduled scans: their findings and a summary (with a sound) also land in Notifications
     const auto = what => start(() => what === 'quick' ? api().quick_scan('auto') : api().full_scan('auto'), what, true);
-    if (info.stale) {}                      // updating first: the 10-minute check below starts the scan after
+    if (await ui.open()) {}                 // started from Explorer's menu: that scan comes first
+    else if (info.stale) {}                 // updating first: the 10-minute check below starts the scan after
     else if (info.due) auto('quick');       // daily quick scan
     else if (info.weekly_due) auto('full'); // weekly full scan
     // the app often stays open for days (started with Windows): look again every 10 minutes

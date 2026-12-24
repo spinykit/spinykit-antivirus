@@ -692,6 +692,15 @@ fn member_findings(data: &[u8], ext: &str, container: &str, shown: &str, sigs: &
     let package = in_package_dir(&l) || l.contains("node_modules.asar >") || l.contains("\\node_modules\\");
     let hash_kind = if package { "suspicious" } else { "threat" };
     let mut found: Vec<Finding> = sigs.known.get(&sha256).map(|n| finding(hash_kind, n, shown)).into_iter().collect();
+    // the archive's file list is what the victim sees: "Invoice.pdf.exe" inside a zip
+    let file = l.rsplit(['>', '\\']).next().unwrap_or("").trim();
+    if !package && let Some(r) = disguised(file) {
+        found.push(finding("suspicious", r, shown));
+    }
+    // a folder shipping its own copy of a Windows DLL makes the program next to it load that copy (game-cheat lures carry msvcrt.dll)
+    if !package && (file == "msvcrt.dll" || SIDELOAD.contains(&file)) && data.starts_with(b"MZ") && pe_dir(data, 4).is_none() {
+        found.push(finding("suspicious", "Unsigned copy of a Windows DLL inside an archive (DLL sideloading)", shown));
+    }
     if sigs.clam.as_ref().is_some_and(|c| c.trusted(&sha256, &md5)) {
         return found;
     }
@@ -1049,16 +1058,27 @@ pub fn normal_url(url: &str) -> String {
     u.trim_end_matches('/').to_string()
 }
 
+/// A program dressed as a document: "invoice.pdf.exe", "nota.pdf=0712.exe.exe", "scan.jpg      .scr", or a
+/// right-to-left override that shows "exe" backwards. `name` is lowercase.
+fn disguised(name: &str) -> Option<&'static str> {
+    if name.contains('\u{202e}') {
+        return Some("Hidden extension (RLO trick)");
+    }
+    let ext = ext_of(name);
+    let stem = name.strip_suffix(ext.as_str()).filter(|_| LAUNCH_EXT.contains(&ext.as_str()))?;
+    // not "readme.txt - Shortcut.lnk": the document extension must end the name or come right before another dot
+    DOC_EXT.iter().any(|d| stem.match_indices(d).any(|(i, _)| matches!(stem[i + d.len()..].trim_start_matches(' ').chars().next(), None | Some('.' | '='))))
+        .then_some("Double extension")
+}
+
 fn heuristics(path: &Path, in_downloads: bool, web: bool) -> Vec<&'static str> {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     let ext = ext_of(&name);
     let mut out = vec![];
-    let parts: Vec<&str> = name.rsplitn(3, '.').collect(); // reversed: [last, middle, rest]
-    if name.contains('\u{202e}') {
-        out.push("Hidden extension (RLO trick)");
-    } else if parts.len() == 3 && DOC_EXT.contains(&format!(".{}", parts[1]).as_str()) && LAUNCH_EXT.contains(&format!(".{}", parts[0]).as_str())
-        && !in_package_dir(&path.to_string_lossy()) { // core-js ships es.array.zip.js
-        out.push("Double extension");
+    let lp = path.to_string_lossy().to_lowercase();
+    // core-js ships es.array.zip.js; Office/Windows name their recent-file shortcuts "report.docx.lnk"
+    if let Some(r) = disguised(&name).filter(|_| !in_package_dir(&lp) && !lp.contains(r"\microsoft\office\recent\") && !lp.contains(r"\microsoft\windows\recent\")) {
+        out.push(r);
     }
     if SIDELOAD.contains(&name.as_str()) && sideloaded(path) {
         out.push("Unsigned copy of a Windows DLL next to a signed program (DLL sideloading)");
@@ -1153,7 +1173,7 @@ fn no_reread(entry: &Entry, ext: &str, path: &Path, sigs: &Sigs) -> bool {
 }
 
 /// Returns the cache entry and the findings for one file. Reads each file once.
-/// Files whose SHA-256 is on the ignore list never produce findings.
+/// Files whose SHA-256 is on the ignore list, or that are in an excluded folder, never produce findings.
 pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Option<Entry>,
                   in_downloads: bool, ignored: &HashSet<String>, depth: u32) -> io::Result<(Entry, Vec<Finding>)> {
     let meta = std::fs::metadata(path)?;
@@ -1164,6 +1184,9 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
         Some(c) if c.size == meta.len() && c.mtime == mtime => c,
         _ => Entry { size: meta.len(), mtime, sha256: String::new(), sha1: String::new(), md5: String::new(), ver: String::new(), hits: vec![], members: None },
     };
+    if ignored.iter().any(|i| i.starts_with("dir:")) && crate::store::excluded_by(path, ignored).next().is_some() {
+        return Ok((entry, vec![])); // not even read: people exclude folders to save time too
+    }
     if entry.ver != sigs.ver {
         entry.members = None; // what is inside it gets the new signatures
     }
@@ -1422,7 +1445,7 @@ pub fn scan(paths: impl Iterator<Item = PathBuf> + Send, sigs: &Sigs, cache: Opt
                 continue; // drain so workers can finish
             }
             let program = EXEC_EXT.contains(&ext_of(&key).as_str());
-            on_file(&p, program.then_some(entry.sha1.as_str()));
+            on_file(&p, (program && !entry.sha1.is_empty()).then_some(entry.sha1.as_str()));
             found.into_iter().for_each(&mut on_find);
             if dirty {
                 batch.push((key, entry));

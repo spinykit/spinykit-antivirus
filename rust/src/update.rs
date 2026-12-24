@@ -20,11 +20,14 @@ const EXTENSIONS_URL: &str = "https://raw.githubusercontent.com/mthcht/awesome-l
 const CLOUD_URL: &str = "https://hashlookup.circl.lu/bulk/sha1";
 pub const EICAR: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
 /// Built daily by .github/workflows/signatures.yml: hashes, compiled YARA rules, extension and URLhaus lists.
-const BUNDLE_URL: &str = "https://github.com/spinykit/spinykit-antivirus/releases/download/signatures/signatures.zip";
+const BUNDLE_URL: &str = "https://github.com/spinykit/spinykit-antivirus/releases/download/signatures/signatures.zip.signed";
 // MalwareBazaar's newest samples, refreshed hourly by the fresh.yml workflow: hours-old malware is caught by hash
 // well before the next daily bundle
-const FRESH_URL: &str = "https://github.com/spinykit/spinykit-antivirus/releases/download/signatures/fresh.txt";
+const FRESH_URL: &str = "https://github.com/spinykit/spinykit-antivirus/releases/download/signatures/fresh.txt.signed";
 const BUNDLE_FILES: [&str; 5] = ["hashes.txt", "rules.yrx", "extended.yrx", "extensions.txt", "urlhaus.txt"];
+
+/// Public half of the key the workflows sign with (tools/signing-key.sh makes the pair).
+const SIGNING_KEY: &str = include_str!("bundle.pub.pem");
 
 const BUNDLED_HASHES: &str = include_str!("../../hashes.txt");
 
@@ -46,6 +49,22 @@ pub fn fetch(url: &str, body: Option<&[u8]>) -> io::Result<Vec<u8>> {
         return Err(io::Error::other(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim())));
     }
     Ok(out.stdout)
+}
+
+/// Downloads a signed file: one line of hex (ECDSA P-256 over SHA-256, DER), then the content. Compiled rules hold
+/// native code, so nothing from it is used before the signature checks out.
+fn fetch_signed(url: &str) -> Result<Vec<u8>, String> {
+    verified(fetch(url, None).map_err(|x| x.to_string())?, SIGNING_KEY)
+}
+
+fn verified(mut file: Vec<u8>, key: &str) -> Result<Vec<u8>, String> {
+    use p256::{ecdsa::{Signature, VerifyingKey, signature::Verifier}, pkcs8::DecodePublicKey};
+    let key = VerifyingKey::from_public_key_pem(key.trim()).map_err(|_| "this build has no signing key")?;
+    let nl = file.iter().take(200).position(|b| *b == b'\n').ok_or("download is not signed")?;
+    let sig = hex::decode(file[..nl].trim_ascii()).ok().and_then(|s| Signature::from_der(&s).ok()).ok_or("download is not signed")?;
+    file.drain(..=nl);
+    key.verify(&file, &sig).map_err(|_| "download has a wrong signature, not used")?;
+    Ok(file)
 }
 
 /// Compiles YARA Forge one rule at a time, so the few rules YARA-X doesn't accept are skipped instead of
@@ -156,7 +175,7 @@ fn sha256_tokens(text: &str) -> Vec<String> {
 
 /// Downloads the hourly list of the newest malware hashes into fresh.txt. Ok(false): it hadn't changed.
 pub fn update_fresh(dir: &Path) -> Result<bool, String> {
-    let text = String::from_utf8_lossy(&fetch(FRESH_URL, None).map_err(|x| x.to_string())?).into_owned();
+    let text = String::from_utf8_lossy(&fetch_signed(FRESH_URL)?).into_owned();
     let list = fresh_list(&text).ok_or("fresh hash list looks broken")?;
     if std::fs::read_to_string(dir.join("fresh.txt")).is_ok_and(|old| old == list) {
         return Ok(false);
@@ -308,7 +327,7 @@ pub fn update_signatures(dir: &Path) -> Result<Value, String> {
 
 /// Downloads the daily bundle and swaps its files in, only after the rules in it load.
 fn install_bundle(dir: &Path) -> Result<Value, String> {
-    let zip = fetch(BUNDLE_URL, None).map_err(|x| x.to_string())?;
+    let zip = fetch_signed(BUNDLE_URL)?;
     let mut z = zip::ZipArchive::new(io::Cursor::new(zip)).map_err(|x| x.to_string())?;
     let mut files = vec![];
     for name in BUNDLE_FILES {
@@ -465,6 +484,20 @@ fn fresh_list_keeps_only_hashes_and_refuses_short_lists() {
     assert!(list.starts_with(&format!("{:064x}\n", 0)));
     assert!(fresh_list("<html>rate limited</html>").is_none());
     assert!(fresh_list(&csv[..csv.len() / 2]).is_none());
+}
+
+#[test]
+fn only_correctly_signed_downloads_are_used() {
+    // made with the commands the workflows run (openssl dgst -sha256 -sign | xxd -p), throwaway key
+    const KEY: &str = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvlGhF/gf3lU6xLl19rRxkg0pykJM\nh3XaVmJaLcsf3IfHEd3dkHR98bIWMadN48GlsAf6h8MhPD3FZdreSsIJ9g==\n-----END PUBLIC KEY-----";
+    let signed = b"304502206084bd2e86bed4451767099d5f48fe6b610d6fc4443da347327bfa7742f44a4d022100a9922226528f5849bccc2d2d8a0001543f8ddf2169389160dc4bb98fde934c96\nhello rules".to_vec();
+    assert_eq!(verified(signed.clone(), KEY).unwrap(), b"hello rules");
+    let mut changed = signed.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    assert!(verified(changed, KEY).unwrap_err().contains("wrong signature"));
+    assert!(verified(b"PK\x03\x04 plain zip\n...".to_vec(), KEY).unwrap_err().contains("not signed"));
+    assert!(verified(vec![], KEY).is_err());
+    assert!(verified(signed, "").is_err()); // no key in the build: nothing passes
 }
 
 #[test]

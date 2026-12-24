@@ -152,6 +152,20 @@ fn double_extension() {
     std::fs::write(d.join("invoice.pdf.exe"), b"MZ").unwrap();
     std::fs::write(d.join("report.final.pdf"), b"%PDF").unwrap();
     assert_eq!(run(&d, &sigs(None), None, &HashSet::new()), [t("suspicious", "Double extension", "invoice.pdf.exe")]);
+    // inside an archive too, and the padded and "=" forms droppers use
+    let d = tmp();
+    std::fs::write(d.join("mail.zip"), zip_bytes(&[("docs/Nota.pdf=0712.exe.exe", b"MZ"), ("scan.jpg      .scr", b"MZ"),
+                                                    ("readme.txt - Shortcut.lnk", b"L"), ("setup.exe", b"MZ")])).unwrap();
+    assert_eq!(run(&d, &sigs(None), None, &HashSet::new()), [t("suspicious", "Double extension", "mail.zip > docs/Nota.pdf=0712.exe.exe"),
+                                                           t("suspicious", "Double extension", "mail.zip > scan.jpg      .scr")]);
+}
+
+#[test]
+fn bundled_windows_dll() {
+    let d = tmp();
+    std::fs::write(d.join("cheat.zip"), zip_bytes(&[("Forza/msvcrt.dll", b"MZ"), ("Forza/Forza.exe", b"MZ"), ("docs/version.dll", b"text")])).unwrap();
+    assert_eq!(run(&d, &sigs(None), None, &HashSet::new()),
+               [t("suspicious", "Unsigned copy of a Windows DLL inside an archive (DLL sideloading)", "cheat.zip > Forza/msvcrt.dll")]);
 }
 
 #[test]
@@ -176,6 +190,26 @@ fn ignored_hash_is_silent() {
     std::fs::write(d.join("bad.bin"), BAD).unwrap();
     let ignored = HashSet::from([hex::encode(Sha256::digest(BAD))]);
     assert_eq!(run(&d, &sigs(None), None, &ignored), []);
+}
+
+#[test]
+fn excluded_folder_is_silent() {
+    let d = tmp();
+    for f in ["Dev/deep", "Dev2"] {
+        std::fs::create_dir_all(d.join(f)).unwrap();
+        std::fs::write(d.join(f).join("bad.bin"), BAD).unwrap();
+    }
+    let file = d.join("ignore.json");
+    let entry = store::dir_entry(&d.join("DEV"));
+    store::add_ignore(&entry, &file).unwrap();
+    let ignored = store::load_ignore(&file);
+    std::fs::remove_file(&file).unwrap();
+    let found = run(&d, &sigs(None), None, &ignored);
+    assert_eq!(found.len(), 1, "{found:?}"); // only Dev2: a name that merely starts the same is not excluded
+    assert!(found[0].2.contains("Dev2"));
+    store::add_ignore(&entry, &file).unwrap();
+    store::remove_ignore(&entry, &file).unwrap();
+    assert!(store::load_ignore(&file).is_empty());
 }
 
 #[test]
