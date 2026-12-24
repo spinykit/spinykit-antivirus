@@ -34,7 +34,8 @@ function Install($setup, $name) {
     Copy-Item $setup $copy -Force
     Set-Content $copy -Stream Zone.Identifier "[ZoneTransfer]`r`nZoneId=3"
     Start-Sleep 5
-    $p = Start-Process $copy -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$env:RUNNER_TEMP\setup-$name.log`""
+    # -NoNewWindow starts it directly: through the shell, the mark opens a prompt that nobody here can click
+    $p = Start-Process $copy -PassThru -NoNewWindow -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$env:RUNNER_TEMP\setup-$name.log`""
     $done = $p.WaitForExit(300000)
     Check "$name`: setup finishes with code 0" ($done -and $p.ExitCode -eq 0)
 }

@@ -19,7 +19,7 @@
 
 **Detection**
 - A small trained model that judges Windows programs no signature knows yet
-- More checks for script droppers (VBScript, JavaScript, batch, PowerShell), Office documents, shortcuts and phishing PDFs
+- Better detection of new tricks in scripts (VBScript, JavaScript, batch, PowerShell), Office documents, shortcuts, .NET programs and phishing PDFs
 - Looks inside cabinet files and .msi installers, and restores UPX-packed programs more completely
 - A list of the newest malware hashes, checked for every hour
 - Fewer false alarms in developer folders and on signed Windows components
