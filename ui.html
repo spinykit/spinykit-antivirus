@@ -23,20 +23,21 @@
   html, body { height: 100%; }
   body { background: var(--background); color: var(--foreground); font: 14.5px/1.5 var(--body); overflow: hidden; user-select: none; display: flex; }
   button { font: inherit; border: 0; cursor: pointer; color: inherit; background: none; }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; } nav :focus-visible, .link:focus-visible { outline-offset: -2px; }
   svg.i { width: 18px; height: 18px; flex: none; }
   ::-webkit-scrollbar { width: 8px; } ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 99px; border: 2px solid transparent; background-clip: padding-box; }
 
   /* sidebar */
   aside { width: 228px; flex: none; display: flex; flex-direction: column; background: var(--side); border-right: 1px solid var(--border); padding: 18px 12px 14px; }
-  aside > *, nav a { flex-shrink: 0; } aside { overflow-y: auto; } /* short windows: scroll instead of squeezing the tabs */
+  aside > *, nav button { flex-shrink: 0; } aside { overflow-y: auto; } /* short windows: scroll instead of squeezing the tabs */
   .logo { display: flex; align-items: center; gap: 10px; padding: 0 8px 22px; font: 700 20px var(--display); letter-spacing: -.02em; }
   .logo img { width: 34px; height: 34px; }
   .logo span { color: var(--primary); }
   .logo small { display: block; font: 500 10px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted-fg); margin-top: -2px; }
   nav { display: flex; flex-direction: column; gap: 2px; }
-  nav a { display: flex; align-items: center; gap: 11px; padding: 9px 10px; border-radius: 10px; color: var(--muted-fg); font-weight: 600; cursor: pointer; transition: background .2s, color .2s; }
-  nav a:hover { background: var(--muted); color: var(--foreground); }
-  nav a.on { background: var(--accent); color: var(--primary); }
+  nav button { display: flex; align-items: center; gap: 11px; padding: 9px 10px; border-radius: 10px; color: var(--muted-fg); font-weight: 600; cursor: pointer; transition: background .2s, color .2s; }
+  nav button:hover { background: var(--muted); color: var(--foreground); }
+  nav button.on { background: var(--accent); color: var(--primary); }
   nav small { margin-left: auto; font: 600 10.5px var(--mono); min-width: 22px; text-align: center; padding: 1px 6px; border-radius: 99px; background: var(--muted); color: var(--muted-fg); }
   nav small.new { background: var(--primary); color: var(--primary-fg); }
   .foot { margin-top: auto; display: grid; gap: 8px; }
@@ -94,8 +95,8 @@
   body.scanning .puff { animation-duration: 2.2s; }
   @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
 
-  .progress { height: 0; opacity: 0; overflow: hidden; transition: height .35s var(--spring), opacity .25s; }
-  body.scanning .progress { height: 52px; opacity: 1; margin-top: 14px; }
+  .progress { height: 0; opacity: 0; visibility: hidden; overflow: hidden; transition: height .35s var(--spring), opacity .25s; }
+  body.scanning .progress { height: 52px; opacity: 1; visibility: visible; margin-top: 14px; }
   .prow { display: flex; align-items: center; gap: 12px; }
   .track { flex: 1; height: 4px; border-radius: 99px; background: var(--muted); overflow: hidden; }
   .track i { display: block; width: 30%; height: 100%; border-radius: 99px; background: linear-gradient(90deg, transparent, var(--primary), transparent); animation: slide 1.4s cubic-bezier(.45, 0, .55, 1) infinite; }
@@ -124,8 +125,8 @@
   .log p.act:hover { background: rgb(255 255 255 / .035); }
   .log .ok { color: var(--mint); } .log .warn { color: var(--primary); } .log .bad { color: var(--red); } .log .m { color: var(--muted-fg); }
   .log p.gone { opacity: .45; text-decoration: line-through; }
-  .acts { position: absolute; right: 4px; top: 2px; display: none; gap: 4px; }
-  .log p.act:hover .acts { display: flex; }
+  .log p.act { padding-right: 160px; }
+  .acts { position: absolute; right: 4px; top: 2px; display: flex; gap: 4px; }
   .acts button, .qitem button { font: 600 10.5px var(--mono); padding: 1px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--card2); color: var(--muted-fg); transition: color .2s, border-color .2s; }
   .acts button:hover, .qitem button:hover { color: var(--primary); border-color: rgb(232 178 104 / .5); }
   .acts button.q:hover, .qitem button.del:hover { color: var(--red); border-color: rgb(224 127 116 / .5); }
@@ -180,6 +181,7 @@
   .limit.full { --on: var(--mint); }
   .limit header { display: flex; justify-content: space-between; align-items: center; } .limit header b { font-weight: 600; }
   .limit .pill { color: var(--on); background: color-mix(in oklab, var(--on) 14%, transparent); }
+  .limit .big span { white-space: nowrap; }
   .limit .big { display: flex; align-items: baseline; gap: 10px; font: 600 36px/1 var(--display); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
   .limit .big small { font: 500 12px var(--mono); letter-spacing: 0; color: var(--muted-fg); }
   .limit > p { color: var(--muted-fg); font-size: 12.5px; }
@@ -224,7 +226,7 @@
   .modes span { height: 104px; display: flex; align-items: center; } .modes img { width: 114px; opacity: .55; transition: opacity .2s; } .modes button:nth-child(1) img { width: 56px; } .modes button:nth-child(2) img { width: 84px; }
   .modes button[aria-pressed=true] img, .modes button:hover img { opacity: 1; } .modes b { font-weight: 600; margin-top: 8px; }
   .plan { display: grid; align-content: center; }
-  .days { display: flex; gap: 4px; margin-top: 12px; transition: opacity .2s; } .plan:has(#weekly:not(:checked)) .days { opacity: .45; }
+  .days { display: flex; gap: 4px; margin-top: 12px; transition: opacity .2s; } .plan:has(#weekly:not(:checked)) .days { opacity: .8; }
   .days label { flex: 1; } .days span { display: grid; place-items: center; height: 32px; border-radius: 8px; background: var(--card2); border: 1px solid var(--border); color: var(--muted-fg); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background .2s, color .2s; }
   .days span:hover { color: var(--foreground); } .days :checked + span { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
   /* a day from midnight to midnight: tall bars are daylight; the chosen hour is lit, or all softly for any time */
@@ -254,7 +256,7 @@
   .keyRow { display: flex; gap: 8px; flex-wrap: wrap; }
   .keyRow input { flex: 1; min-width: 220px; max-width: 420px; height: 38px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); font: 13px var(--mono); outline: none; }
   .keyRow input:focus { border-color: rgb(232 178 104 / .6); box-shadow: 0 0 0 3px rgb(232 178 104 / .15); }
-  .link { text-decoration: none; color: inherit; } .link:hover .chev { color: var(--primary); }
+  .link { width: 100%; text-align: left; } .link:hover .chev { color: var(--primary); }
   .group .link + .link, .group .kv + .kv { border-top: 1px solid var(--border); }
   .kv { display: flex; justify-content: space-between; gap: 16px; padding: 12px 18px; font-size: 13.5px; }
   .kv span { color: var(--muted-fg); } .kv b { font: 600 13px var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
@@ -308,17 +310,17 @@
 <aside>
   <div class="logo"><img src="assets/mark.svg" alt=""><div><b>Spiny<span>kit</span></b><small>Antivirus · v<span id="ver">0.5.0</span></small></div></div>
   <nav>
-    <a class="on" data-view="scanView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.4 3 8.3 7 10 4-1.7 7-5.6 7-10V6z"/></svg>Scan</a>
-    <a data-view="qView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Quarantine <small id="qCount">0</small></a>
-    <a data-view="nView" title="Threats and suspicious files found by real-time protection, USB checks and scheduled scans"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>Detections <small id="nCount">0</small></a>
-    <a data-view="iView" title="Finished scans and other news"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg>Notifications <small id="iCount">0</small></a>
-    <a data-view="sView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Settings</a>
-    <a data-view="aView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>About</a>
+    <button type="button" class="on" aria-current="page" data-view="scanView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.4 3 8.3 7 10 4-1.7 7-5.6 7-10V6z"/></svg>Scan</button>
+    <button type="button" data-view="qView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Quarantine <small id="qCount">0</small></button>
+    <button type="button" data-view="nView" title="Threats and suspicious files found by real-time protection, USB checks and scheduled scans"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>Detections <small id="nCount">0</small></button>
+    <button type="button" data-view="iView" title="Finished scans and other news"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg>Notifications <small id="iCount">0</small></button>
+    <button type="button" data-view="sView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Settings</button>
+    <button type="button" data-view="aView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>About</button>
   </nav>
   <div class="foot">
     <div class="chip" id="rtBadge" title="While this app is open: new files in Downloads, Desktop, Startup, Temp and AppData are checked as they arrive, new programs as they start, and decoy documents guard against ransomware">
       <span class="dot"></span><div><b id="rtText">real-time on</b><span id="rtSub"></span></div></div>
-    <button class="chip" id="upd" title="Download the latest signatures"><div><b>Signatures</b><span>updated <span id="updTag" style="display:inline">–</span></span></div>
+    <button class="chip" id="upd" title="Download the latest signatures"><div><b>Signatures</b><span id="updTag">–</span></div>
       <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg></button>
   </div>
 </aside>
@@ -349,8 +351,8 @@
   <div class="stats">
     <div class="stat sig"><span>Signatures</span><b id="sigs">–</b><small id="rules">loading…</small></div>
     <div class="stat"><span>Scanned</span><b id="files">0</b><small id="last">never</small></div>
-    <div class="stat" id="threatCard"><span>Threats</span><b id="threats">0</b><small>hash · YARA · cloud</small></div>
-    <div class="stat" id="suspCard"><span>Suspicious</span><b id="susp">0</b><small>heuristics</small></div>
+    <div class="stat" id="threatCard"><span>Threats</span><b id="threats">0</b><small>known malware</small></div>
+    <div class="stat" id="suspCard"><span>Suspicious</span><b id="susp">0</b><small>risky, for you to check</small></div>
   </div>
   <div class="card">
     <h2><i></i>Activity</h2>
@@ -401,16 +403,16 @@
       <div class="kv"><span>Last update</span><b id="aUpd">–</b></div>
     </div>
     <div class="group"><h2>Links</h2>
-      <a class="toggle link" id="tourAgain"><div><b>Take the tour</b><small>A quick walk through the app</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></a>
-      <a class="toggle link" data-url="https://spinykit.com"><div><b>Website</b><small>spinykit.com</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></a>
-      <a class="toggle link" data-url="https://github.com/spinykit/spinykit-antivirus"><div><b>Source code</b><small>github.com/spinykit/spinykit-antivirus</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></a>
-      <a class="toggle link" data-url="https://github.com/spinykit/spinykit-antivirus/releases"><div><b>Releases</b><small>Download the latest installer</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></a>
-      <a class="toggle link" data-url="https://github.com/spinykit/spinykit-antivirus/security/policy"><div><b>Report a vulnerability</b><small>Privately, by email or GitHub. We reply within 3 working days.</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></a>
-      <a class="toggle link" data-url="https://spinykit.com/privacy"><div><b>Privacy policy</b><small>Files stay on this PC. With Cloud check on, only SHA-1 hashes of programs are sent.</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></a>
+      <button type="button" class="toggle link" id="tourAgain"><div><b>Take the tour</b><small>A quick walk through the app</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+      <button type="button" class="toggle link" data-url="https://spinykit.com"><div><b>Website</b><small>spinykit.com</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></button>
+      <button type="button" class="toggle link" data-url="https://github.com/spinykit/spinykit-antivirus"><div><b>Source code</b><small>github.com/spinykit/spinykit-antivirus</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></button>
+      <button type="button" class="toggle link" data-url="https://github.com/spinykit/spinykit-antivirus/releases"><div><b>Releases</b><small>Download the latest installer</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></button>
+      <button type="button" class="toggle link" data-url="https://github.com/spinykit/spinykit-antivirus/security/policy"><div><b>Report a vulnerability</b><small>Privately, by email or GitHub. We reply within 3 working days.</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></button>
+      <button type="button" class="toggle link" data-url="https://spinykit.com/privacy"><div><b>Privacy policy</b><small>Files stay on this PC. With Cloud check on, only SHA-1 hashes of programs are sent.</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></button>
     </div>
     <div class="group"><h2>License</h2>
-      <a class="toggle link" data-url="https://github.com/spinykit/spinykit-antivirus/blob/main/LICENSE"><div><b>GNU General Public License v3.0</b><small>You may use, study, share and change Spinykit. Changed versions you share must stay open under the same license.</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></a>
-      <a class="toggle link" data-url="https://github.com/spinykit/spinykit-antivirus/blob/main/THIRD_PARTY.md"><div><b>Third-party notices</b><small>ClamAV (GPL-2.0), YARA Forge (GPL-3.0), abuse.ch (CC0), YARA-X (BSD-3-Clause) and other libraries.</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></a>
+      <button type="button" class="toggle link" data-url="https://github.com/spinykit/spinykit-antivirus/blob/main/LICENSE"><div><b>GNU General Public License v3.0</b><small>You may use, study, share and change Spinykit. Changed versions you share must stay open under the same license.</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></button>
+      <button type="button" class="toggle link" data-url="https://github.com/spinykit/spinykit-antivirus/blob/main/THIRD_PARTY.md"><div><b>Third-party notices</b><small>ClamAV (GPL-2.0), YARA Forge (GPL-3.0), abuse.ch (CC0), YARA-X (BSD-3-Clause) and other libraries.</small></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></button>
     </div>
     <p class="fine">© 2026 Spinykit. Malware signatures by ClamAV, YARA Forge and abuse.ch. Not affiliated with Microsoft.</p>
   </div>
@@ -427,7 +429,7 @@
         <label class="sw"><input type="checkbox" id="realtime" aria-label="Real-time protection"><span class="switch"></span></label></div>
       <div class="box"><h3>When malware is found</h3>
         <div class="picks" role="radiogroup" data-pick="on_threat"><label><input type="radio" name="on_threat" value="ask"><svg viewBox="0 0 104 60" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 8h18l10 10v34H8ZM26 8v10h10M15 30h14M15 38h14"/><path class="hot" d="M52 10h44v28H74l-10 10V38H52Z"/><path class="hot" d="M69.500 19.500a4.500 4.500 0 1 1 6 4.200c-1.300.5-1.500 1.200-1.500 2.300M74 31h.01"/></svg><b>Ask me</b><small>You decide for every file</small></label><label><input type="radio" name="on_threat" value="quarantine"><svg viewBox="0 0 104 60" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 8h18l10 10v34H8ZM26 8v10h10M15 30h14M15 38h14"/><path d="M43 30h9M49 26.500l3.500 3.500-3.500 3.500"/><rect class="hot" x="62" y="26" width="34" height="26" rx="5"/><path class="hot" d="M69 26v-6a10 10 0 0 1 20 0v6M79 36v6"/></svg><b>Quarantine it</b><small>Locked away at once, you can restore it</small></label></div>
-        <p class="note">Windows files, mailboxes and files over 64 MB always wait for you</p></div>
+        <p class="note">Windows files, mailboxes and files over 64 MB always wait for you. Malware caught running is always stopped, and locked away if it is in your own folders</p></div>
       <div class="tiles">
         <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><input type="checkbox" id="suspicious"><span class="switch"></span><b>Suspicious files</b><small>Show risky files too. New malware often shows up here first</small></label>
         <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 7V2h4v5M7 7h10v8a5 5 0 0 1-10 0ZM12 20v2"/></svg><input type="checkbox" id="usb"><span class="switch"></span><b>USB drives</b><small>Check sticks, cards and disks when plugged in</small></label>
@@ -468,7 +470,7 @@
         <div class="scale"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
         <p></p></div>
       <div class="tiles">
-        <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10a5 5 0 0 1 5 5v2.5a3 3 0 0 1-5.4 1.8L15.500 15h-7l-1.100 1.300A3 3 0 0 1 2 14.500V12a5 5 0 0 1 5-5ZM8 10v3M6.500 11.500h3M16 11.500h.01"/></svg><input type="checkbox" id="game"><span class="switch"></span><b>Game mode</b><small>Scheduled scans, pop-ups and sounds wait while a game or film fills the screen</small></label>
+        <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10a5 5 0 0 1 5 5v2.5a3 3 0 0 1-5.4 1.8L15.500 15h-7l-1.100 1.300A3 3 0 0 1 2 14.500V12a5 5 0 0 1 5-5ZM8 10v3M6.500 11.500h3M16 11.500h.01"/></svg><input type="checkbox" id="game"><span class="switch"></span><b>Game mode</b><small>While a game or film fills the screen, scheduled scans wait and pop-ups and sounds stay off</small></label>
         <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0ZM12 17v5"/></svg><input type="checkbox" id="battery"><span class="switch"></span><b>Wait for power</b><small>On a laptop, scheduled scans wait until it is plugged in</small></label>
         <label class="tile" id="autoWrap"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9M6.300 7a8 8 0 1 0 11.400 0"/></svg><input type="checkbox" id="autostart"><span class="switch"></span><b>Start with Windows</b><small>Opens minimized, so protection keeps running</small></label>
       </div>
@@ -499,8 +501,8 @@
 </section>
 </main>
 
-<div class="toasts" id="toasts"></div>
-<div class="summary" id="summary"></div>
+<div class="toasts" role="status" id="toastBox"></div>
+<div class="summary" role="status" id="summary"></div>
 <div class="tour" id="tour" hidden><div class="tcard"><img src="assets/mascot.svg" alt=""><small></small><b></b><p></p><div class="row"><div class="dots"></div><button class="btn ghost" id="tSkip">Skip</button><button class="btn" id="tNext">Next</button></div></div></div>
 <dialog class="ask" id="ask"><form method="dialog"><b></b><p></p><div class="row"><button class="btn ghost" value="">Cancel</button><button class="btn danger" value="ok"></button></div></form></dialog>
 <template id="qtpl">
@@ -524,18 +526,30 @@
   const $ = id => document.getElementById(id);
   const api = () => pywebview.api;
   const TEXT = {
-    idle: ['Run your <em>first scan</em>', 'Quick scan checks running programs (on disk and in memory), Downloads, Desktop and Startup with malware hashes, YARA rules and heuristics, all on this device.'],
-    scanning: ['Puff is <em>scanning</em>…', 'Hashing files, running YARA rules and opening zip, rar, 7z and iso archives on this device.'],
-    clean: ['No known <em>threats</em> found', 'Every file passed the hash list, YARA rules and heuristics. New, unknown malware can still slip through.'],
-    threat: ['', 'These files match known malware. Quarantine them: they are locked away and can be restored later.'],
-    warn: ['', 'No known malware, but these files look risky. Open them only if you trust where they came from.'],
+    idle: ['Run your <em>first scan</em>', 'Quick scan checks running programs, Downloads, Desktop and Startup for known malware and risky files. Your files never leave this PC.'],
+    scanning: ['Puff is <em>scanning</em>…', 'Looking for known malware and risky files, also inside zip, rar, 7z and iso archives. Your files never leave this PC.'],
+    clean: ['No known <em>threats</em> found', 'Nothing here matched known malware or looked risky. New, unknown malware can still slip through.'],
+    threat: ['', 'These match known malware or behave like it. Quarantine them: they are locked away and can be restored later.'],
+    warn: ['', "Not known malware, but risky. If you don't recognise one, quarantine it below, you can restore it later. If you trust it, choose Ignore."],
     stopped: ['Scan <em>stopped</em>', 'Results so far are listed. Run the scan again any time; unchanged files are skipped next time.'],
   };
   const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
   let threats = 0, susp = 0, found = [];  // found: open findings of the current scan [{kind, name, path, row}]
 
+  const openThreats = () => found.filter(f => f.kind === 'threat' && !f.done);
+  // the headline for what is still open: again after each file the user quarantines or ignores
+  function verdict() {
+    const left = kind => found.filter(f => f.kind === kind && !f.row.classList.contains('gone') && !f.name.includes('file quarantined)'));
+    const t = left('threat').length, s = left('suspicious').length;
+    if (t) setState('threat', `${plural(t, 'threat')} <em>found</em>`, openThreats().length ? undefined : 'These are running programs or settings, not files to lock away. Restart the PC, then scan again. Details are in Activity below.');
+    else if (s) setState('warn', `${s} suspicious <em>item${s === 1 ? '' : 's'}</em>`);
+    else if (found.length) setState('clean', 'All <em>taken care of</em>', 'Quarantined files are locked away, where you can restore or delete them. Ignored ones are not flagged again.');
+    else setState('clean', undefined, pc.rules ? undefined : 'Only the small built-in list was used: the detection rules are not downloaded yet. Connect to the internet, click Signatures, then scan again.');
+  }
+
   function setState(state, head = TEXT[state][0], sub = TEXT[state][1]) {
     document.body.className = state;
+    $('qall').hidden = !openThreats().length;
     for (const id of ['quick', 'full', 'custom']) $(id).disabled = state === 'scanning';
     const t = $('text');
     t.classList.add('out');
@@ -587,24 +601,31 @@
       return $('summary').append(t);
     }
     // at most two at once: the newest pushes out the oldest
-    const open = [...$('toasts').children].filter(x => !x.classList.contains('out'));
+    const open = [...$('toastBox').children].filter(x => !x.classList.contains('out') && !x.classList.contains('stay'));
     while (open.length >= 2) open.shift()._close();
-    $('toasts').append(t);
-    setTimeout(close, 15000);
+    $('toastBox').append(t);
+    if (!kind.includes('stay')) setTimeout(close, 15000);
   }
 
-  // Quarantine / ignore one finding; marks every log row for the same file.
-  async function act(path, name, how) {
-    const res = how === 'q' ? await api().quarantine(path, name) : await api().ignore(path);
-    if (!res.ok) return toast('Could not do that', res.error, [], 'info');
-    const file = path.split(' > ')[0];
-    for (const f of found.filter(f => f.path.split(' > ')[0] === file)) {
+  // Quarantine / ignore one finding; settles every log row and detection about the same file.
+  async function act(path, name, how, bulk) {
+    const file = path.split(' > ')[0], whole = isFile(name, path);
+    const res = how === 'q' ? await api().quarantine(path, name) : whole ? await api().ignore(path) : await api().ignore_finding(name, path);
+    if (!res.ok && !bulk) toast('Could not do that', res.error, [], 'info');
+    if (!res.ok && !res.gone) return res;
+    const same = f => whole ? isFile(f.name, f.path) && f.path.split(' > ')[0] === file : f.path === path && f.name === name;
+    for (const f of found.filter(same)) {
       f.done = true;
       f.row.classList.add('gone');
       f.row.querySelector('.acts')?.remove();
     }
-    log(how === 'q' ? 'ok' : 'm', how === 'q' ? '[moved]' : '[ignored]', file);
-    if (how === 'q') $('qCount').textContent = res.count;
+    const ids = notes.filter(same).map(n => n.id);
+    if (ids.length) { await api().notes_remove(ids); if (!bulk) loadNotes(); }
+    if (res.gone) log('m', '[gone]', file);
+    else log(how === 'q' ? 'ok' : 'm', how === 'q' ? '[moved]' : '[ignored]', whole ? file : name);
+    if (res.count != null) $('qCount').textContent = res.count;
+    if (['threat', 'warn'].includes(document.body.className)) verdict();
+    return res;
   }
 
   function ago(ts) {
@@ -622,7 +643,7 @@
     countTo($('sigs'), info.hashes + (info.clam || 0));  // known-malware hashes + ClamAV hash/section signatures
     const rules = info.rules + (info.deep || 0);  // YARA Forge + converted ClamAV body rules (manual scans)
     $('rules').textContent = rules ? `+ ${rules.toLocaleString()} rules` : 'no YARA rules yet';
-    $('updTag').textContent = ago(info.updated);
+    $('updTag').textContent = info.updated ? `updated ${ago(info.updated)}` : 'never updated';
     $('qCount').textContent = info.quarantined;
     for (const k of SWITCHES) $(k).checked = info[k];
     for (const k of PICKS) for (const i of document.getElementsByName(k)) i.checked = i.value === String(info[k] ?? '');
@@ -738,30 +759,17 @@
 
   // Memory, registry, hosts-file and certificate findings are not a file Quarantine/Ignore could act on, and a bad
   // command line is the fault of its caller, not of the host program (often powershell.exe or cmd.exe).
-  const isFile = (name, path) => !/^(HK(CU|LM)\\|Certificate )| line \d+$/.test(path)
+  const isFile = (name, path) => !/^(HK(CU|LM)\\|Certificate )| line \d+$| \(signature file\)$/.test(path)
     && !/^(Memory |Injected code|Module changed|Program file deleted)/.test(name) && !name.includes('(command line: ')
     && !name.includes('file quarantined)') && !name.includes('(typed in PowerShell: ') && !path.startsWith('Run box history') && !path.startsWith('Browser extension:'); // a command, not the history file
 
   // A log row for a finding, with Quarantine / Ignore when they can work.
   function findingRow(kind, name, path, tag) {
     const row = log(kind === 'threat' ? 'bad' : 'warn', tag, `${name} · ${path}`);
-    if (isFile(name, path)) {
-      row.classList.add('act');
-      row.insertAdjacentHTML('beforeend', '<span class="acts"><button class="q">Quarantine</button><button class="i">Ignore</button></span>');
-      row.querySelector('.q').onclick = () => act(path, name, 'q');
-      row.querySelector('.i').onclick = () => act(path, name, 'i');
-    } else if (kind !== 'info') {
-      // a setting, registry entry or command: nothing to quarantine, but the user may mute it for later scans
-      row.classList.add('act');
-      row.insertAdjacentHTML('beforeend', '<span class="acts"><button class="i">Ignore</button></span>');
-      row.querySelector('.i').onclick = async () => {
-        const res = await api().ignore_finding(name, path);
-        if (!res.ok) return toast('Could not do that', res.error, [], 'info');
-        row.classList.add('gone');
-        row.querySelector('.acts')?.remove();
-        log('m', '[ignored]', name);
-      };
-    }
+    // a setting, registry entry or command: nothing to quarantine, but the user may mute it for later scans
+    row.classList.add('act');
+    row.insertAdjacentHTML('beforeend', `<span class="acts">${isFile(name, path) ? '<button class="q">Quarantine</button>' : ''}<button class="i">Ignore</button></span>`);
+    for (const b of row.querySelectorAll('.acts button')) b.onclick = () => act(path, name, b.className);
     found.push({ kind, name, path, row, done: !isFile(name, path) });
     return row;
   }
@@ -782,9 +790,7 @@
       if (error) { log('bad', '[fail]', error); setState('idle', 'Scan <em>failed</em>', error); return; }
       log(threats ? 'bad' : susp ? 'warn' : 'ok', threats ? '[done]' : susp ? '[warn]' : '[ ok ]',
           `${plural(n, 'file')} · ${plural(threats, 'threat')} · ${susp} suspicious`);
-      if (threats) setState('threat', `${plural(threats, 'threat')} <em>found</em>`);
-      else if (susp) setState('warn', `${susp} suspicious <em>file${susp === 1 ? '' : 's'}</em>`);
-      else setState('clean');
+      verdict();
       if (autoRun) {
         const what = autoRun === 'quick' ? 'Daily quick scan' : 'Weekly full scan';
         toast(threats ? `${what}: <em>${plural(threats, 'threat')}</em>` : susp ? `${what}: ${susp} suspicious` : `${what}: all clear`,
@@ -797,28 +803,31 @@
       $('upd').classList.remove('busy');
       for (const id of ['quick', 'full', 'custom']) $(id).disabled = document.body.className === 'scanning';
       showInfo(info);
-      if (error) log('bad', '[fail]', `Update failed: ${error}`);
+      updateFailed = !!error;
+      if (error) log('bad', '[fail]', error);
       else log('ok', '[ ok ]', `Signatures updated · ${(info.hashes + (info.clam || 0)).toLocaleString()} signatures · ${(info.rules + (info.deep || 0)).toLocaleString()} rules (${info.release})`);
+      if (quickNext && !$('quick').disabled) $('quick').click();
+      quickNext = false;
     },
     newVersion(tag) {
+      for (const x of document.querySelectorAll('.toast.stay')) x._close();
       toast(`Spinykit <em class="ok">${tag}</em> is out`, 'A newer version is ready. Your settings and quarantine stay.', [
-        ['Download', '', () => api().open_url('https://github.com/spinykit/spinykit-antivirus/releases/latest/download/SpinykitSetup.exe')],
-      ], 'info');
+        ['Download', 'primary', () => api().open_url('https://github.com/spinykit/spinykit-antivirus/releases/latest/download/SpinykitSetup.exe')],
+      ], 'info stay');  // often comes while the window is minimized
     },
     // Explorer's "Scan with Spinykit": the engine keeps the path until we ask for it
     async open() {
       const path = await api().opened();
-      if (!path) return false;
-      if (document.body.className === 'scanning') { toast('A scan is already running', `Try again when it ends: ${path}`, [], 'info'); return true; }
-      show('scanView');
-      start(() => api().scan_path(path), path);
-      return true;
+      if (path) scanPath(path);
+      return !!path;
     },
     realtime(findings) {
       for (const [kind, name, path] of findings) findingRow(kind, name, path, '[live]');
       const [kind, name, path] = findings[0];
       const file = path.split(' > ')[0];
       const title = name.startsWith('Ransomware') ? 'Possible <em>ransomware</em> at work'
+        : name.includes('file quarantined)') ? 'Malware <em class="ok">locked away</em>'
+        : !isFile(name, path) ? (kind === 'threat' ? '<em>Malware</em> found' : 'Something looks <em>suspicious</em>')
         : kind === 'threat' ? 'New file is <em>malware</em>' : 'New file looks <em>suspicious</em>';
       toast(title, `${name} · ${file}`, !isFile(name, path) ? [['View detections', 'ghost', () => show('nView')]] : [
         ['Quarantine', 'danger', () => act(path, name, 'q')],
@@ -828,21 +837,34 @@
     },
   };
 
+  let updateFailed = false, updateTried = 0, quickNext = false;  // quickNext: a quick scan was asked for during an update
   function update() {
     if ($('upd').classList.contains('busy')) return;
     $('upd').classList.add('busy');
     for (const id of ['quick', 'full', 'custom']) $(id).disabled = true; // a scan waits for the update anyway
-    $('updTag').textContent = 'updating';
-    log('m', '$', 'spinyscan update');
-    api().update();
+    $('updTag').textContent = 'updating…';
+    log('m', '$', 'Downloading the latest signatures. Scans can start when this ends.');
+    updateTried = Date.now();
+    api().update(updateFailed);
   }
+
+  // The app often stays open for days (started with Windows): every 10 minutes, is an update or a scheduled scan due?
+  async function tick() {
+    if ($('full').disabled) return;
+    const info = await api().info();
+    if (info.updated) $('updTag').textContent = `updated ${ago(info.updated)}`;
+    if (info.stale && Date.now() - updateTried > 3600000) return update();
+    const what = dueScan(info);
+    if (what) auto(what);
+  }
+  // scheduled scans: their findings and a summary (with a sound) also land in Notifications
+  const auto = what => start(() => what === 'quick' ? api().quick_scan('auto') : api().full_scan('auto'), what, true);
 
   let autoRun = false; // 'quick' / 'full' while a scheduled scan runs
   async function start(call, label, auto = false) {
     autoRun = auto && label;
     threats = susp = 0;
     found = [];
-    const prev = [document.body.className, $('head').innerHTML, $('sub').textContent];
     setState('scanning');
     // reset before the call: the scan thread may push results before call() resolves
     $('log').innerHTML = '';
@@ -852,19 +874,23 @@
     $('suspCard').classList.remove('warn');
     $('now').textContent = '';
     $('stop').disabled = false;
-    if (!await call()) { setState(...prev); log('m', '$', 'cancelled'); }  // folder dialog cancelled
+    await call();
   }
 
-  // in-app confirm; resolves true when the user presses the action button
+  function scanPath(path) {
+    if (document.body.className === 'scanning') return toast('A scan is already running', `Try again when it ends: ${path}`, [], 'info');
+    show('scanView');
+    start(() => api().scan_path(path), path);
+  }
 
   const TOUR = [
-    [null, 'Welcome', "Hi, I'm Puff", 'Spinykit keeps malware off your PC. Everything is checked here on your computer and nothing is uploaded. Let me show you around, it takes 30 seconds.'],
+    [null, 'Welcome', "Hi, I'm Puff", 'Spinykit helps keep malware off your PC. Your files are checked here on your computer and never uploaded. Let me show you around, it takes 30 seconds.'],
     ['scanView', 'Scan', 'Check your PC any time', 'Quick scan looks where malware usually hides: running programs, startup, Downloads and Desktop. Full scan checks every file. You can also pick a folder.'],
     ['qView', 'Quarantine', 'Threats are locked away', "Anything dangerous goes here, where it can't run. Restore it if you trust it, or delete it for good."],
     ['nView', 'Detections', 'What protection caught', 'Real-time protection watches new files and programs. Anything it blocks or finds suspicious shows up here.'],
-    ['iView', 'Notifications', 'Finished scans', 'Summaries of quick, full and scheduled scans land here.'],
+    ['iView', 'Notifications', 'Finished scans', 'Every finished scan and USB check leaves a line here.'],
     ['sView', 'Settings', 'Set it and forget it', 'Real-time protection, daily scans and signature updates are on by default. Signatures update by themselves every day.'],
-    [null, 'All set', "You're protected", 'Spinykit keeps running in the tray when you close the window. Run a quick scan now to see it work.'],
+    [null, 'All set', 'Puff is on watch', 'Spinykit keeps running in the tray when you close the window. Run a quick scan now to see it work.'],
   ];
   function tour() {
     const t = $('tour'), card = t.querySelector('.tcard');
@@ -881,15 +907,18 @@
       card.style.animation = 'none'; card.offsetWidth; card.style.animation = '';
     };
     const end = scan => {
-      t.hidden = true; document.querySelectorAll('.tour-hl').forEach(e => e.classList.remove('tour-hl'));
+      t.hidden = true; document.querySelector('aside').inert = document.querySelector('main').inert = false; document.querySelectorAll('.tour-hl').forEach(e => e.classList.remove('tour-hl'));
       api().set_option('welcomed', true);
       document.querySelector('[data-view="scanView"]').click();
-      if (scan) $('quick').click();
+      if (scan && $('upd').classList.contains('busy')) { quickNext = true; log('m', '$', 'The quick scan starts when the update ends.'); }
+      else if (scan) $('quick').click();
     };
     $('tNext').onclick = () => i === TOUR.length - 1 ? end(true) : (i++, show());
     $('tSkip').onclick = () => end(false);
-    t.hidden = false; show();
+    t.onkeydown = e => { if (e.key === 'Escape') end(false); };
+    t.hidden = false; document.querySelector('aside').inert = document.querySelector('main').inert = true; show(); $('tNext').focus();
   }
+  // in-app confirm; resolves true when the user presses the action button
   function ask(title, msg, ok) {
     const d = $('ask');
     d.querySelector('b').textContent = title;
@@ -901,14 +930,14 @@
   }
 
   async function quarantineAll() {
-    const list = found.filter(f => f.kind === 'threat' && !f.done);
-    if (!list.length || !await ask(`Quarantine ${plural(list.length, 'file')}?`, 'They are locked away and can be restored later.', 'Quarantine')) return;
-    for (const f of list) await act(f.path, f.name, 'q');
+    const list = openThreats(), files = new Set(list.map(f => f.path.split(' > ')[0]));
+    if (!list.length || !await ask(`Quarantine ${plural(files.size, 'file')}?`, 'They are locked away and can be restored later.', 'Quarantine')) return;
+    for (const f of list) if (!f.done) await act(f.path, f.name, 'q');  // a file's first finding settles the others
   }
 
   // views
   async function show(id) {
-    for (const a of document.querySelectorAll('nav a[data-view]')) a.classList.toggle('on', a.dataset.view === id);
+    for (const a of document.querySelectorAll('nav [data-view]')) { a.classList.toggle('on', a.dataset.view === id); a.ariaCurrent = a.dataset.view === id ? 'page' : null; }
     for (const v of document.querySelectorAll('.view')) v.classList.toggle('hidden', v.id !== id);
     const v = $(id);
     v.classList.add('enter');
@@ -939,7 +968,8 @@
     list.innerHTML = '';
     $('qCount').textContent = items.length;
     $('qAll').checked = false;
-    for (const id of ['qRsel', 'qDsel', 'qDall']) $(id).disabled = !items.length;
+    for (const id of ['qAll', 'qDall']) $(id).disabled = !items.length;
+    selection();
     if (!items.length) {
       list.innerHTML = '<div class="empty"><img src="assets/mascot.svg" alt=""><p>Nothing in quarantine. Puff is bored.</p></div>';
       return;
@@ -951,11 +981,12 @@
       el.querySelector('.p').textContent = `${it.path} · ${new Date(it.time * 1000).toLocaleString()}`;
       el.title = it.path;
       el.querySelector('input').dataset.id = it.id;
+      el.querySelector('input').ariaLabel = `Select ${el.querySelector('b').textContent}`;
       const gone = async (res, msg) => {
         if (!res.ok) return toast('Could not do that', res.error, [], 'info');
         el.classList.add('out');
         setTimeout(async () => renderQuarantine(await api().quarantine_list()), 300);
-        toast(msg, it.path, [], 'info');
+        toast(msg, res.path || it.path, [], 'info');  // the name may have been taken: "x (restored).exe"
       };
       el.querySelector('.res').onclick = async () => gone(await api().restore(it.id), 'Restored');
       el.querySelector('.del').onclick = async () => {
@@ -980,6 +1011,11 @@
     if (errors.length) toast(`Could not handle ${plural(errors.length, 'file')}`, errors.join(' · '), [], 'info');
   }
   const qPicked = () => [...$('qlist').querySelectorAll('input:checked')].map(c => c.dataset.id);
+  // "... selected" buttons work once something is selected
+  function selection() {
+    for (const [list, ids] of [['qlist', ['qRsel', 'qDsel']], ['nlist', ['nQsel', 'nIsel']]])
+      for (const id of ids) $(id).disabled = !$(list).querySelector('input:checked');
+  }
   const qEvery = () => [...$('qlist').querySelectorAll('input')].map(c => c.dataset.id);
 
   // Notifications: stored by the engine (notifications.json), newest first here
@@ -1023,7 +1059,8 @@
     const list = $('nlist');
     list.innerHTML = '';
     $('nAll').checked = false;
-    for (const id of ['nQsel', 'nQall', 'nIsel', 'nClear']) $(id).disabled = !notes.length;
+    for (const id of ['nAll', 'nQall', 'nClear']) $(id).disabled = !notes.length;
+    selection();
     if (!notes.length) {
       list.innerHTML = '<div class="empty"><img src="assets/mascot.svg" alt=""><p>No detections. Puff kept watch and saw nothing.</p></div>';
       return;
@@ -1038,6 +1075,7 @@
       el.querySelector('.p').textContent = `${n.path ? n.path + ' · ' : ''}${new Date(n.time * 1000).toLocaleString()}`;
       el.title = n.path || n.name;
       el.querySelector('input').dataset.id = n.id;
+      el.querySelector('input').ariaLabel = `Select ${el.querySelector('b').textContent}`;
       list.append(el);
     }
   }
@@ -1047,21 +1085,23 @@
     return notes.filter(n => ids.includes(n.id));
   };
 
-  // Quarantine or ignore notes (one call per file; an archive member moves its archive), then drop every note
-  // about the files that were handled.
+  // Quarantine or ignore detections: one call per file (an archive member moves its archive), one toast for all.
+  const fileOf = n => isFile(n.name, n.path) && n.path.split(' > ')[0];
   async function noteAct(items, how) {
-    const files = new Set(), errors = [];
-    for (const n of items.filter(n => n.kind !== 'info' && n.path && isFile(n.name, n.path))) {
-      const file = n.path.split(' > ')[0];
-      if (files.has(file)) continue;
-      const res = how === 'q' ? await api().quarantine(n.path, n.name) : await api().ignore(n.path);
-      if (res.ok) { files.add(file); if (how === 'q') $('qCount').textContent = res.count; }
-      else errors.push(`${file}: ${res.error}`);
+    const seen = new Set(), errors = [];
+    let done = 0, gone = 0;
+    for (const n of items.filter(n => how === 'i' || fileOf(n))) {
+      const key = fileOf(n) || n.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const res = await act(n.path, n.name, how, true);
+      if (res.ok) done++;
+      else if (res.gone) gone++;
+      else errors.push(`${key}: ${res.error}`);
     }
-    const ids = notes.filter(n => n.path && files.has(n.path.split(' > ')[0])).map(n => n.id);
-    if (ids.length) await api().notes_remove(ids);
+    if (!seen.size) toast('Nothing to quarantine', 'These are settings, commands or files already handled. Ignore or clear them.', [], 'info');
     if (errors.length) toast(`Could not handle ${plural(errors.length, 'file')}`, errors.join(' · '), [], 'info');
-    else if (files.size) toast(`${plural(files.size, 'file')} ${how === 'q' ? 'quarantined' : 'ignored'}`, [...files].join(' · '), [], 'info');
+    if (done || gone) toast(`${plural(done, 'item')} ${how === 'q' ? 'quarantined' : 'ignored'}`, gone ? `${plural(gone, 'file')} no longer there, removed from the list` : '', [], 'info');
     loadNotes();
   }
 
@@ -1070,19 +1110,30 @@
   window.addEventListener('pywebviewready', async () => {
     const info = await api().info();
     showInfo(info);
+    const last = Math.max(info.last_quick || 0, info.last_full || 0);
+    if (last) { $('head').innerHTML = 'Ready for the <em>next scan</em>'; $('last').textContent = `last scan ${ago(last)}`; }
     $('quick').onclick = () => start(() => api().quick_scan(), 'quick');
     $('full').onclick = () => start(() => api().full_scan(), 'full');
-    $('custom').onclick = () => start(() => api().choose_and_scan(), 'folder');
+    $('custom').onclick = async () => {
+      $('custom').disabled = true;  // one dialog at a time
+      const path = await api().choose_folder();
+      $('custom').disabled = $('quick').disabled;
+      if (path) scanPath(path);
+    };
     $('stop').onclick = () => { $('stop').disabled = true; $('now').textContent = 'Stopping…'; api().stop(); };
     $('qall').onclick = quarantineAll;
     $('upd').onclick = update;
-    $('nAll').onchange = e => { for (const c of $('nlist').querySelectorAll('input')) c.checked = e.target.checked; };
+    $('nAll').onchange = e => { for (const c of $('nlist').querySelectorAll('input')) c.checked = e.target.checked; selection(); };
     $('nQsel').onclick = () => noteAct(picked(), 'q');
-    $('nQall').onclick = async () => notes.length && await ask(`Quarantine every file in ${plural(notes.length, 'detection')}?`, 'They are locked away and can be restored later.', 'Quarantine') && noteAct(notes, 'q');
+    $('nQall').onclick = async () => {
+      const files = new Set(notes.map(fileOf).filter(Boolean)).size;
+      if (!files || await ask(`Quarantine ${plural(files, 'file')}?`, 'Threats and suspicious files are locked away and can be restored later.', 'Quarantine')) noteAct(notes, 'q');
+    };
     $('nIsel').onclick = () => noteAct(picked(), 'i');
     $('iClear').onclick = async () => { if (!await ask(`Clear ${plural(infos.length, 'notification')}?`, 'Only this list is cleared.', 'Clear')) return; await api().notes_remove(infos.map(n => n.id)); loadNotes(); };
     $('nClear').onclick = async () => { if (!await ask(`Clear ${plural(notes.length, 'detection')}?`, 'Only the list is cleared; the files are not touched.', 'Clear')) return; await api().notes_remove(notes.map(n => n.id)); loadNotes(); };
-    $('qAll').onchange = e => { for (const c of $('qlist').querySelectorAll('input')) c.checked = e.target.checked; };
+    $('qAll').onchange = e => { for (const c of $('qlist').querySelectorAll('input')) c.checked = e.target.checked; selection(); };
+    $('qlist').onchange = $('nlist').onchange = selection;
     $('qRsel').onclick = () => qBulk(qPicked(), 'res');
     $('qDsel').onclick = () => qBulk(qPicked(), 'del');
     $('qDall').onclick = () => qBulk(qEvery(), 'del');
@@ -1116,20 +1167,13 @@
     for (const a of document.querySelectorAll('[data-url]')) a.onclick = () => api().open_url(a.dataset.url);
     $('tourAgain').onclick = tour;
     $('exAdd').onclick = async () => excluded(await api().exclude_add());
-    for (const a of document.querySelectorAll('nav a[data-view]')) a.onclick = () => show(a.dataset.view);
+    for (const a of document.querySelectorAll('nav [data-view]')) a.onclick = () => show(a.dataset.view);
     for (const id of ['quick', 'full', 'custom']) $(id).disabled = false;
     if (info.stale) update();                 // signatures older than a day, or never downloaded
-    // scheduled scans: their findings and a summary (with a sound) also land in Notifications
-    const auto = what => start(() => what === 'quick' ? api().quick_scan('auto') : api().full_scan('auto'), what, true);
     if (await ui.open()) {}                 // started from Explorer's menu: that scan comes first
-    else if (info.stale) {}                 // updating first: the 10-minute check below starts the scan after
+    else if (info.stale) {}                 // updating first: tick starts the scan after
     else if (dueScan(info)) auto(dueScan(info));
-    // the app often stays open for days (started with Windows): look again every 10 minutes
-    setInterval(async () => {
-      if ($('full').disabled) return;
-      const what = dueScan(await api().info());
-      if (what) auto(what);
-    }, 600000);
+    setInterval(tick, 600000);
   });
 </script>
 </body>

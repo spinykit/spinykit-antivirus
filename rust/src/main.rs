@@ -109,11 +109,16 @@ impl App {
     }
 
     /// What checking files found, as the user wants it (Settings): suspicious files left out, malware quarantined.
-    fn handle(&self, found: Vec<engine::Finding>) -> Vec<Value> {
+    /// `gone`: files quarantined so far, so a second finding about one doesn't look like it still needs the user.
+    fn handle(&self, found: Vec<engine::Finding>, gone: &mut HashSet<String>) -> Vec<Value> {
         let (suspicious, quarantine) = (self.setting("suspicious"), self.settings.lock().unwrap()["on_threat"] == "quarantine");
         found.into_iter().filter(|f| suspicious || f.kind != "suspicious").map(|f| {
-            let moved = quarantine && store::may_auto_quarantine(f.kind, &f.path) && store::quarantine(&f.path, &f.name, &Self::qdir()).is_ok();
-            if moved { self.js("quarantined", &[json!(store::list_quarantine(&Self::qdir()).len())]); }
+            let file = f.path.split(" > ").next().unwrap_or(&f.path).to_string();
+            let mut moved = gone.contains(&file);
+            if !moved && quarantine && store::may_auto_quarantine(f.kind, &f.path) && store::quarantine(&f.path, &f.name, &Self::qdir()).is_ok() {
+                self.js("quarantined", &[json!(store::list_quarantine(&Self::qdir()).len())]);
+                moved = gone.insert(file);
+            }
             json!([f.kind, format!("{}{}", f.name, if moved { " (file quarantined)" } else { "" }), f.path])
         }).collect()
     }
@@ -149,10 +154,15 @@ impl App {
         if all.is_empty() {
             return;
         }
-        let _lock = self.notes.lock().unwrap();
-        let _ = store::add_notes(&data_dir().join("notifications.json"), &all, 500);
-        self.js("notes", &[]);
+        self.note(&all);
         self.send(UserEvent::Attention);
+    }
+
+    /// Entries on the Detections and Notifications pages.
+    fn note(&self, items: &[Value]) {
+        let _lock = self.notes.lock().unwrap();
+        let _ = store::add_notes(&data_dir().join("notifications.json"), items, 500);
+        self.js("notes", &[]);
     }
 
     fn qdir() -> PathBuf {
@@ -187,7 +197,11 @@ impl App {
     /// Every call from the page lands here, on its own thread.
     fn call(self: &Arc<Self>, f: &str, args: &[Value]) -> Value {
         let arg = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("").to_string();
-        let result = |r: std::io::Result<Value>| r.unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
+        let result = |r: std::io::Result<Value>| r.unwrap_or_else(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => json!({"ok": false, "gone": true, "error": "The file is no longer there"}),
+            std::io::ErrorKind::PermissionDenied => json!({"ok": false, "error": "Windows did not allow it: the file is protected or in use"}),
+            _ => json!({"ok": false, "error": e.to_string()}),
+        });
         match f {
             "info" => self.info(),
             "set_option" => {
@@ -254,7 +268,8 @@ impl App {
             }
             "update" => {
                 let app = self.clone();
-                std::thread::spawn(move || app.update());
+                let retry = args.first().and_then(Value::as_bool).unwrap_or(false);
+                std::thread::spawn(move || app.update(retry));
                 Value::Null
             }
             "quarantine" => result(store::quarantine(&arg(0), &arg(1), &Self::qdir())
@@ -297,10 +312,7 @@ impl App {
                 let ids = args.first().and_then(Value::as_array).map(Vec::as_slice);
                 result(store::remove_notes(&data_dir().join("notifications.json"), ids).map(|_| json!({"ok": true})))
             }
-            "choose_and_scan" => match rfd::FileDialog::new().pick_folder() {
-                Some(dir) => self.start(dir.to_string_lossy().into(), false),
-                None => json!(false),
-            },
+            "choose_folder" => json!(rfd::FileDialog::new().pick_folder()),
             "opened" => json!(self.open.lock().unwrap().take()),
             "scan_path" => self.start(arg(0), false),
             "excludes" => {
@@ -322,21 +334,22 @@ impl App {
         }
     }
 
-    fn update(&self) {
+    /// `retry`: the last try failed too, so another failure makes no pop-up.
+    fn update(&self, retry: bool) {
         let _busy = self.busy.lock().unwrap();
         self.sigs(); // wait for the first load
         // in a child process: the update peaks near 2 GB, and that heap would otherwise stay with the background app
         let error = match child_update() {
             Some(out) => (!out.is_empty()).then_some(out),
             None => update::update_signatures(&data_dir()).err(),
-        };
+        }.map(|e| if e.contains("curl:") { format!("Could not download the signatures. Check the internet connection, then click Signatures to try again. ({e})") } else { e });
         if error.is_none() {
             *self.sigs.lock().unwrap() = Some(Arc::new(update::load_sigs(&data_dir(), false)));
         }
         self.js("updated", &[self.info(), json!(error)]);
         match &error {
             None => self.notify("Signatures updated", "Spinykit has the latest malware signatures."),
-            Some(e) => self.notify("Update failed", e),
+            Some(e) => if !retry { self.notify("Update failed", e) },
         }
         if let Some(tag) = update::newer_app() {
             self.js("newVersion", &[json!(tag)]);
@@ -390,8 +403,13 @@ impl App {
             path if std::path::Path::new(path).exists() => Box::new(engine::walk(vec![path.into()])), // a folder or one file
             path => return self.js("done", &[json!(0), json!(format!("Not found: {path}"))]),
         };
+        let ran = || if what == "quick" || what == "full" {
+            self.settings.lock().unwrap()[format!("last_{what}")] = json!(now());
+            self.save();
+        };
         // Stop pressed while signatures loaded or programs were listed: end now, not after the walk starts
         if self.stop.load(Relaxed) {
+            if auto { ran(); }
             return self.js("done", &[json!(0), json!("stopped")]);
         }
         let _ = std::fs::remove_file(data_dir().join("cache.redb")); // the JSON-era cache: over 1 GB after a full scan
@@ -408,14 +426,17 @@ impl App {
             checked = Instant::now();
         });
         let suspicious = self.setting("suspicious");
-        let mut flagged = HashSet::new();
-        let got = std::cell::RefCell::new(vec![]); // findings, for Notifications when `auto`
+        let (mut flagged, moved) = (HashSet::new(), std::cell::RefCell::new(HashSet::new()));
+        let got = std::cell::RefCell::new(vec![]); // findings, for Detections when `auto`
         let emit = |kind: &str, name: &str, path: &str| {
             if kind == "suspicious" && !suspicious {
                 return;
             }
             self.js("finding", &[json!(kind), json!(name), json!(path)]);
             got.borrow_mut().push(json!([kind, name, path]));
+        };
+        let file_found = |f: engine::Finding| for v in self.handle(vec![f], &mut moved.borrow_mut()) {
+            emit(v[0].as_str().unwrap(), v[1].as_str().unwrap(), v[2].as_str().unwrap());
         };
         engine::scan(paths, &sigs, cache.as_ref(), &ignored, &self.stop,
             |p, sha1| {
@@ -430,13 +451,13 @@ impl App {
             },
             |f| {
                 flagged.insert(f.path.clone());
-                for v in self.handle(vec![f]) { emit(v[0].as_str().unwrap(), v[1].as_str().unwrap(), v[2].as_str().unwrap()); }
+                file_found(f);
             });
         if let Some(t) = tasks.and_then(|t| t.join().ok()) {
             let files: Vec<PathBuf> = t.iter().flat_map(|e| sys::files_in_command(&e.command)).collect();
             engine::scan(files.into_iter(), &sigs, cache.as_ref(), &ignored, &self.stop, |_, _| {}, |f| {
                 flagged.insert(f.path.clone());
-                emit(f.kind, &f.name, &f.path);
+                file_found(f);
             });
             persist.extend(t);
         }
@@ -479,7 +500,7 @@ impl App {
                 Ok(bad) => {
                     for (sha1, source) in bad {
                         if let Some(p) = programs.get(&sha1).filter(|p| !flagged.contains(*p)) {
-                            emit("threat", &format!("Cloud: flagged by {source}"), p);
+                            file_found(engine::Finding { kind: "threat", name: format!("Cloud: flagged by {source}"), path: p.clone() });
                         }
                     }
                 }
@@ -487,25 +508,29 @@ impl App {
                 Err(e) => self.js("finding", &[json!("info"), json!("Cloud check failed"), json!(e.to_string())]),
             }
         }
-        if (what == "quick" || what == "full") && !self.stop.load(Relaxed) {
-            self.settings.lock().unwrap()[format!("last_{what}")] = json!(now());
-            self.save();
-        }
+        // a scheduled scan the user stopped is not started again until the next one is due
+        if auto || !self.stop.load(Relaxed) { ran(); }
         let stopped = self.stop.load(Relaxed).then_some("stopped");
         self.js("done", &[json!(n), json!(stopped)]);
-        let threats = got.borrow().iter().filter(|i| i[0] == "threat").count();
-        let label = match what { "quick" => "Quick scan", "full" => "Full scan", _ => "Folder scan" };
-        self.notify(&format!("{label} {}", if stopped.is_some() { "stopped" } else { "finished" }),
-            &if threats > 0 { format!("{n} files checked, {threats} threats found") } else { format!("{n} files checked, all clear") });
+        let items = got.into_inner();
+        let threats = items.iter().filter(|i| i[0] == "threat").count();
+        let label = match (what, auto) {
+            ("quick", true) => "Daily quick scan".to_string(),
+            ("full", true) => "Weekly full scan".into(),
+            ("quick", _) => "Quick scan".into(),
+            ("full", _) => "Full scan".into(),
+            _ => format!("Scan of {what}"),
+        };
+        let title = format!("{label} {}", if stopped.is_some() { "stopped" } else { "finished" });
+        let text = format!("{} checked, {}", plural(n, "file"), found_text(threats, items.len() - threats));
+        self.notify(&title, &text);
+        let summary = format!("{title}: {text}");
         if auto {
-            let items = got.into_inner();
-            let threats = items.iter().filter(|i| i[0] == "threat").count();
-            let label = if what == "quick" { "Daily quick scan" } else { "Weekly full scan" };
-            let end = if stopped.is_some() { "stopped" } else { "finished" };
-            let summary = format!("{label} {end}: {n} files, {threats} threats, {} suspicious", items.len() - threats);
-            // findings go to Notifications without a second toast: the scan page already lists them
-            let _ = { let _lock = self.notes.lock().unwrap(); store::add_notes(&data_dir().join("notifications.json"), &items, 500) };
+            // findings go to Detections without a second toast: the scan page already lists them
+            self.note(&items);
             self.alert(vec![], Some(summary));
+        } else {
+            self.note(&[json!(["info", summary, ""])]);
         }
     }
 
@@ -606,7 +631,7 @@ impl App {
                     // classic persistence spot
                     found.push(engine::Finding { kind: "suspicious", name: "New program set to run at startup".into(), path: p.to_string_lossy().into() });
                 }
-                let list = self.handle(found);
+                let list = self.handle(found, &mut HashSet::new());
                 if !list.is_empty() {
                     self.alert(list, None);
                 }
@@ -710,9 +735,9 @@ impl App {
                         engine::scan(files.into_iter(), &self.sigs(), None, &ignored, &AtomicBool::new(false), |_, _| {}, |f| found.push(f));
                     }
                 }
-                let list = self.handle(found);
+                let list = self.handle(found, &mut HashSet::new());
                 let threats = list.iter().filter(|f| f[0] == "threat").count();
-                let summary = format!("USB drive {} checked: {threats} threats, {} suspicious", root.display(), list.len() - threats);
+                let summary = format!("USB drive {} checked: {}", root.display(), found_text(threats, list.len() - threats));
                 self.alert(list, Some(summary));
             }
         }
@@ -738,6 +763,43 @@ impl App {
         };
         self.alert(vec![json!(["threat", name, path])], None);
     }
+}
+
+fn plural(n: u64, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// How a scan ended, in a few words.
+fn found_text(threats: usize, suspicious: usize) -> String {
+    match (threats, suspicious) {
+        (0, 0) => "nothing found".into(),
+        (0, s) => format!("{s} suspicious"),
+        (t, 0) => plural(t as u64, "threat"),
+        (t, s) => format!("{}, {s} suspicious", plural(t as u64, "threat")),
+    }
+}
+
+/// Window size and place (logical pixels) on a screen of `sw` x `sh`: centered above the taskbar, and never larger
+/// than the screen, as 1100 x 740 is on a Full HD laptop at 150% scaling.
+fn window_fit(sw: f64, sh: f64) -> (f64, f64, f64, f64) {
+    const BARS: f64 = 80.0; // taskbar and title bar
+    let (w, h) = (1100f64.min(sw - 20.0), 740f64.min(sh - BARS - 10.0));
+    (w, h, (sw - w) / 2.0, (sh - BARS - h) / 2.0)
+}
+
+#[test]
+fn window_fits_small_and_scaled_screens() {
+    for (w, h, scale) in [(1920.0, 1080.0, 1.0), (1920.0, 1080.0, 1.5), (1366.0, 768.0, 1.0), (2560.0, 1440.0, 1.5)] {
+        let (sw, sh) = (w / scale, h / scale);
+        let (ww, wh, x, y) = window_fit(sw, sh);
+        assert!(x >= 0.0 && y >= 0.0 && x + ww <= sw && y + wh + 80.0 <= sh && ww >= 900.0 && wh >= 560.0, "{sw}x{sh}: {ww}x{wh} at {x},{y}");
+    }
+    assert_eq!(window_fit(1920.0, 1080.0).0, 1100.0);
+}
+
+#[test]
+fn a_scan_with_findings_is_never_called_clear() {
+    assert_eq!([found_text(0, 0), found_text(0, 2), found_text(1, 0), found_text(3, 1)], ["nothing found", "2 suspicious", "1 threat", "3 threats, 1 suspicious"]);
 }
 
 /// Temp/AppData files worth a check. Caches are full of extensionless, .dat, .bin and .tmp files that only matter
@@ -814,7 +876,7 @@ fn child_update() -> Option<String> {
         .env("RAYON_NUM_THREADS", engine::workers().to_string())
         .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() { Some(text) } else { Some(if text.is_empty() { format!("update stopped ({})", out.status) } else { text }) }
+    if out.status.success() { Some(text) } else { Some(if text.is_empty() { format!("The update stopped before it finished ({}). The signatures you had stay in use. Click Signatures to try again.", out.status) } else { text }) }
 }
 
 /// Runs check_mode in a child process; None if it couldn't (then the caller checks with the light signatures).
@@ -949,12 +1011,18 @@ fn main() -> wry::Result<()> {
         });
     }
 
-    sys::register_app_id(&data_dir(), include_bytes!("../../assets/icon.png"));
+    // a test copy (own data folder) must not point the installed app's notifications at an icon in a temp folder
+    if std::env::var_os("SPINYKIT_DATA").is_none() {
+        sys::register_app_id(&data_dir(), include_bytes!("../../assets/icon.png"));
+    }
+    let (w, h, x, y) = event_loop.primary_monitor().map(|m| m.size().to_logical::<f64>(m.scale_factor()))
+        .map_or((1100.0, 740.0, 40.0, 40.0), |s| window_fit(s.width, s.height));
     let window = WindowBuilder::new()
         .with_title("Spinykit Antivirus")
         .with_theme(Some(tao::window::Theme::Dark))
-        .with_inner_size(tao::dpi::LogicalSize::new(1100.0, 740.0))
-        .with_min_inner_size(tao::dpi::LogicalSize::new(1000.0, 660.0))
+        .with_inner_size(tao::dpi::LogicalSize::new(w, h))
+        .with_position(tao::dpi::LogicalPosition::new(x, y))
+        .with_min_inner_size(tao::dpi::LogicalSize::new(900.0, 560.0))
         .with_visible(!minimized)
         .build(&event_loop)
         .expect("window");
@@ -1003,7 +1071,7 @@ fn main() -> wry::Result<()> {
     // the X button only hides the window: protection keeps running in the tray until "Quit"
     let menu = tray_icon::menu::Menu::new();
     let open = tray_icon::menu::MenuItem::new("Open Spinykit", true, None);
-    let quit = tray_icon::menu::MenuItem::new("Quit", true, None);
+    let quit = tray_icon::menu::MenuItem::new("Quit (turns protection off)", true, None);
     let _ = menu.append_items(&[&open, &quit]);
     let png = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../../assets/icon.png")[..])).read_info().map(|mut r| {
         let mut buf = vec![0; r.output_buffer_size().unwrap_or(0)];
