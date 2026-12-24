@@ -469,7 +469,7 @@ fn install_clam(dir: &Path, base: &str, key: &str) -> Result<bool, String> {
         let rules = yara_x::Rules::deserialize(read(n)?).map_err(|x| format!("{n} doesn't load: {x}"))?;
         std::fs::write(stage.join(n), seal(&rules)?).map_err(e)?;
     }
-    let folder = format!("clam-{}", now() as u64); // a new name each time: a running scan may have the old one mapped
+    let folder = format!("clam-{}", (now() * 1000.0) as u64); // a new name each time: a running scan may have the old one mapped
     std::fs::rename(&index, dir.join(&folder)).map_err(e)?;
     let swapped = names.iter().try_for_each(|n| std::fs::rename(stage.join(n), dir.join(n)));
     if swapped.is_ok() {
