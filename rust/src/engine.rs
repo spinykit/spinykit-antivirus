@@ -575,6 +575,16 @@ fn pe_score(data: &[u8], sections: &[Section]) -> Option<String> {
     (score >= PE_SCORE).then(|| format!("Unusual program structure (score {score}: {})", why.join(", ")))
 }
 
+/// How many different word pairs in a .NET program carry a number (ConsumerCreate912, RegistrationMatrix966), as a
+/// crypter family renames everything. HttpError400, HttpError401... in normal programs is one pair.
+pub(crate) fn crypter_names(data: &[u8]) -> usize {
+    data.split(|&b| b == 0).filter(|n| (10..=40).contains(&n.len())).filter_map(|n| {
+        let word = n.iter().rposition(|c| !c.is_ascii_digit()).map_or(0, |i| i + 1);
+        ((2..=4).contains(&(n.len() - word)) && n[0].is_ascii_uppercase() && n[..word].iter().all(u8::is_ascii_alphabetic)
+            && n[..word].iter().filter(|c| c.is_ascii_uppercase()).count() == 2).then(|| &n[..word])
+    }).collect::<std::collections::HashSet<_>>().len()
+}
+
 /// Content checks that depend only on the bytes, so they can be cached: YARA, ClamAV PE-section hashes and
 /// static PE traits (stored with a "~" prefix; whether they matter depends on where the file came from).
 pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Scanners) -> Vec<String> {
@@ -599,6 +609,9 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
             .map(|h| format!("{h} (inside UPX-packed code)")).collect::<Vec<_>>());
     }
     hits.extend(pe_score(data, &sections).map(|f| format!("~{f}")));
+    if pe_dir(data, 14).is_some() && crypter_names(data) >= 40 {
+        hits.push("Suspicious program: machine-made names in its code".into());
+    }
     hits.extend(timed("program model", || crate::model::verdict(data, &sections)));
     // .pyc: PyInstaller's scripts and modules (marshalled code keeps its strings as they are)
     // big .js is usually an app bundle; a big .vbs/.bat/.hta/.ps1 is a dropper padded past scanners' size limits
@@ -868,10 +881,14 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         let skip = OFFICE_X.contains(&ext) && !lower.contains("/embeddings/")
             && ([".xml", ".rels", ".vml"].iter().any(|e| lower.ends_with(e)) || lower.contains("/media/")
                 || lower.ends_with("vbaproject.bin") || lower.contains("/macrosheets/"));
-        if m.is_dir() || skip || m.size() > MAX_BYTES || !take(m.size()) {
+        // an RTF named .xml: Word opens it by its content, and so do exploits hidden this way
+        let mut head = vec![];
+        let disguised = skip && lower.ends_with(".xml") && (&mut m).take(5).read_to_end(&mut head).is_ok() && head == b"{\\rtf";
+        if m.is_dir() || (skip && !disguised) || m.size() > MAX_BYTES || !take(m.size()) {
             continue;
         }
         let mut data = Vec::with_capacity(m.size() as usize);
+        data.extend(head);
         let size = m.size();
         if (&mut m).take(size).read_to_end(&mut data).is_err() {
             continue;
