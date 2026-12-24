@@ -567,7 +567,7 @@
     const from = parseInt(el.textContent.replace(/\D/g, '')) || 0, t0 = performance.now();
     cancelAnimationFrame(el._raf);
     const step = now => {
-      const k = Math.min(1, (now - t0) / 500), e = 1 - Math.pow(1 - k, 3);
+      const k = Math.min(1, Math.max(0, now - t0) / 500), e = 1 - Math.pow(1 - k, 3);
       el.textContent = Math.round(from + (to - from) * e).toLocaleString();
       if (k < 1) el._raf = requestAnimationFrame(step);
     };
@@ -581,7 +581,8 @@
     p.children[1].textContent = msg;  // textContent: file names are untrusted
     p.title = msg;
     $('log').append(p);
-    $('log').scrollTop = $('log').scrollHeight;
+    // once per frame: a layout for every row froze the page when a scan found thousands
+    log.frame ??= requestAnimationFrame(() => { log.frame = null; $('log').scrollTop = $('log').scrollHeight; });
     return p;
   }
 
@@ -1120,7 +1121,8 @@
     }
     if (!seen.size) toast('Nothing to quarantine', 'These are settings, commands or files already handled. Ignore or clear them.', [], 'info');
     if (errors.length) toast(`Could not handle ${plural(errors.length, 'file')}`, errors.join(' · '), [], 'info');
-    if (done || gone) toast(`${plural(done, 'item')} ${how === 'q' ? 'quarantined' : 'ignored'}`, gone ? `${plural(gone, 'file')} no longer there, removed from the list` : '', [], 'info');
+    if (done) toast(`${plural(done, 'item')} ${how === 'q' ? 'quarantined' : 'ignored'}`, '', [], 'info');
+    if (gone) toast(`${plural(gone, 'file')} no longer there`, 'Removed from the list.', [], 'info');
     loadNotes();
   }
 

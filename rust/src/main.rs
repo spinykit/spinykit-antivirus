@@ -175,6 +175,13 @@ impl App {
         self.send(UserEvent::Attention);
     }
 
+    /// Files the scanner crashed or hung on: said openly, so they do not pass as clean.
+    fn unchecked(&self, files: &[PathBuf]) {
+        if !files.is_empty() {
+            self.note(&files.iter().map(|p| json!(["info", "Not checked: the scanner could not finish this file", p.to_string_lossy()])).collect::<Vec<_>>());
+        }
+    }
+
     /// Entries on the Detections and Notifications pages.
     fn note(&self, items: &[Value]) {
         let _lock = self.notes.lock().unwrap();
@@ -644,14 +651,16 @@ impl App {
             let deep = ready.iter().any(|p| (under(p, &full) || under(p, &own)) && engine::wants_yara(&engine::ext_of(&p.to_string_lossy()), &[]));
             let ignored = store::load_ignore(&data_dir().join("ignore.json"));
             let files: Vec<(PathBuf, bool)> = ready.iter().map(|p| (p.clone(), low(p).starts_with(&downloads))).collect();
-            let results = if deep && update::has_body_rules(&data_dir()) { deep_check(&files) } else { None }.unwrap_or_else(|| {
+            let (results, skipped) = if deep && update::has_body_rules(&data_dir()) { deep_check(&files, || {}) } else { None }.unwrap_or_else(|| {
                 let sigs = self.sigs();
                 let mut scanner = engine::Scanners::new(&sigs);
-                files.iter().filter_map(|(p, dl)| {
+                let rows = files.iter().filter_map(|(p, dl)| {
                     let (entry, found) = engine::check_file(p, &sigs, &mut scanner, None, *dl, &ignored, 0).ok()?;
                     Some((p.clone(), entry.sha256, found))
-                }).collect()
+                }).collect();
+                (rows, vec![])
             });
+            self.unchecked(&skipped);
             for (p, sha256, mut found) in results {
                 let lower = low(&p);
                 if lower.starts_with(&startup) && found.is_empty() && !ignored.contains(&sha256) {
@@ -692,16 +701,17 @@ impl App {
             for (pid, exe) in new {
                 // an unsigned program from the user's folders, run for the first time, waits frozen until it is checked
                 let first = exe.starts_with(&home) && !deep_seen.contains(&exe) && !sys::is_signed(&exe);
-                let frozen = first && sys::suspend(pid, true);
+                if first { freeze(pid); }
                 let (found, stopped) = engine::check_process(pid, &exe, &sigs, &mut scanner, &mut seen, &ignored);
                 if found.is_empty() {
                     if first {
                         deep_seen.insert(exe.clone());
-                        if deep { late.push((pid, exe, frozen)); continue; }
+                        if deep { late.push((pid, exe)); continue; }
                     }
-                    if frozen { sys::suspend(pid, false); }
+                    thaw(pid);
                     continue;
                 }
+                FROZEN.lock().unwrap().remove(&pid); // a threat that could not be stopped stays frozen
                 let program_bad = found.iter().any(|f| !f.name.contains("(command line: "));
                 let moved = stopped && program_bad && exe.starts_with(&home)
                     && store::quarantine(&exe.to_string_lossy(), &found[0].name, &Self::qdir()).is_ok();
@@ -718,20 +728,22 @@ impl App {
         }
     }
 
-    fn late_check(&self, late: Vec<(u32, PathBuf, bool)>) {
-        let files: Vec<(PathBuf, bool)> = late.iter().map(|(_, p, _)| (p.clone(), false)).collect();
-        let results = deep_check(&files).unwrap_or_default();
+    fn late_check(&self, late: Vec<(u32, PathBuf)>) {
+        let files: Vec<(PathBuf, bool)> = late.iter().map(|(_, p)| (p.clone(), false)).collect();
+        // a program does not stay frozen for a check that broke
+        let (results, skipped) = deep_check(&files, || late.iter().for_each(|(pid, _)| thaw(*pid))).unwrap_or_default();
+        self.unchecked(&skipped);
         let bad: HashSet<&PathBuf> = results.iter().filter(|(_, _, f)| f.iter().any(|f| f.kind == "threat")).map(|(p, _, _)| p).collect();
         // clean (or the check failed): let the program run on
-        for (pid, p, frozen) in &late {
-            if *frozen && !bad.contains(p) { sys::suspend(*pid, false); }
+        for (pid, p) in &late {
+            if bad.contains(p) { FROZEN.lock().unwrap().remove(pid); } else { thaw(*pid) }
         }
         for (path, _, found) in results {
             let found: Vec<_> = found.into_iter().filter(|f| f.kind == "threat").collect();
             if found.is_empty() {
                 continue;
             }
-            let stopped = late.iter().filter(|(pid, p, _)| *p == path && sys::image(*pid).as_ref() == Some(p)).fold(false, |s, (pid, _, _)| sys::kill(*pid) | s);
+            let stopped = late.iter().filter(|(pid, p)| *p == path && sys::image(*pid).as_ref() == Some(p)).fold(false, |s, (pid, _)| sys::kill(*pid) | s);
             let moved = store::quarantine(&path.to_string_lossy(), &found[0].name, &Self::qdir()).is_ok();
             let note = match (stopped, moved) { (true, true) => " (process stopped, file quarantined)", (_, true) => " (file quarantined)", (true, _) => " (process stopped)", _ => "" };
             self.alert(found.iter().map(|f| json!([f.kind, format!("{}{note}", f.name), f.path])).collect(), None);
@@ -754,9 +766,14 @@ impl App {
                 let files: Vec<PathBuf> = engine::drive_files(&root).collect();
                 // with ClamAV's body rules in a child process, so their ~1 GB is gone once the drive is checked
                 let deep = update::has_body_rules(&data_dir())
-                    .then(|| deep_check(&files.iter().map(|p| (p.clone(), false)).collect::<Vec<_>>())).flatten();
+                    .then(|| deep_check(&files.iter().map(|p| (p.clone(), false)).collect::<Vec<_>>(), || {})).flatten();
+                let mut missed = String::new();
                 match deep {
-                    Some(results) => found.extend(results.into_iter().flat_map(|(_, _, f)| f)),
+                    Some((results, skipped)) => {
+                        found.extend(results.into_iter().flat_map(|(_, _, f)| f));
+                        if !skipped.is_empty() { missed = format!(", {} not checked", plural(skipped.len() as u64, "file")); }
+                        self.unchecked(&skipped);
+                    }
                     None => {
                         let ignored = store::load_ignore(&data_dir().join("ignore.json"));
                         engine::scan(files.into_iter(), &self.sigs(), None, &ignored, &AtomicBool::new(false), |_, _| {}, |f| found.push(f));
@@ -764,7 +781,7 @@ impl App {
                 }
                 let list = self.handle(found, &mut HashSet::new());
                 let threats = list.iter().filter(|f| f[0] == "threat").count();
-                let summary = format!("USB drive {} checked: {}", root.display(), found_text(threats, list.len() - threats));
+                let summary = format!("USB drive {} checked: {}{missed}", root.display(), found_text(threats, list.len() - threats));
                 self.alert(list, Some(summary));
             }
         }
@@ -803,6 +820,22 @@ fn found_text(threats: usize, suspicious: usize) -> String {
         (0, s) => format!("{s} suspicious"),
         (t, 0) => plural(t as u64, "threat"),
         (t, s) => format!("{}, {s} suspicious", plural(t as u64, "threat")),
+    }
+}
+
+/// The app's own page: the only one the window may show and take commands from. The whole host must match, not a prefix.
+fn own_page(url: &str) -> bool {
+    url.parse::<http::Uri>().is_ok_and(|u| u.scheme_str() == Some("http") && u.authority().is_some_and(|a| a.as_str() == "spiny.localhost"))
+}
+
+#[test]
+fn only_the_own_page_is_trusted() {
+    for url in ["http://spiny.localhost/ui.html", "http://spiny.localhost/ui.html#about", "http://spiny.localhost/"] {
+        assert!(own_page(url), "{url}");
+    }
+    for url in ["http://spiny.localhost.example.com/ui.html", "http://spiny.localhost:8080/", "http://spiny.localhost@example.com/", "http://x.spiny.localhost/",
+                "https://example.com/?http://spiny.localhost/", "https://spiny.localhost/", "http://127.0.0.1/", "file:///C:/page.html", "about:blank", "data:text/html,x", ""] {
+        assert!(!own_page(url), "{url}");
     }
 }
 
@@ -899,28 +932,29 @@ fn decoy_dirs() -> Vec<PathBuf> {
 }
 
 /// `spinykit.exe --check`, file paths on stdin ("1" or "0" for "in Downloads", then the path, one per line): checks
-/// them with every signature set, ClamAV's body rules included, prints [[path, sha256, [[kind, name, path]...]]...].
+/// them with every signature set, ClamAV's body rules included. Prints a line with the file's number when it starts
+/// on one and [number, sha256, [[kind, name, path]...]] when it is done ([number] if it could not be read).
 fn check_mode() {
     let sigs = update::load_sigs(&data_dir(), true);
     let ignored = store::load_ignore(&data_dir().join("ignore.json"));
     let lines: Vec<String> = std::io::stdin().lines().map_while(Result::ok).filter(|l| l.len() > 1).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    // the scan's workers, one Scanners each; rows come back in any order (deep_check keys them by path)
-    let out: Vec<Value> = std::thread::scope(|s| {
-        let workers: Vec<_> = (0..engine::workers().min(lines.len())).map(|_| s.spawn(|| {
+    // the scan's workers, one Scanners each; rows come back in any order
+    std::thread::scope(|s| for _ in 0..engine::workers().min(lines.len()) {
+        s.spawn(|| {
             let mut scanner = engine::Scanners::new(&sigs);
-            let mut rows = vec![];
-            while let Some(l) = lines.get(next.fetch_add(1, Relaxed)) {
+            loop {
+                let i = next.fetch_add(1, Relaxed);
+                let Some(l) = lines.get(i) else { break };
+                println!("{i}");
                 let (dl, p) = l.split_at(1);
-                if let Ok((entry, found)) = engine::check_file(std::path::Path::new(p), &sigs, &mut scanner, None, dl == "1", &ignored, 0) {
-                    rows.push(json!([p, entry.sha256, found.iter().map(|f| json!([f.kind, f.name, f.path])).collect::<Vec<_>>()]));
-                }
+                println!("{}", match engine::check_file(std::path::Path::new(p), &sigs, &mut scanner, None, dl == "1", &ignored, 0) {
+                    Ok((entry, found)) => json!([i, entry.sha256, found.iter().map(|f| json!([f.kind, f.name, f.path])).collect::<Vec<_>>()]),
+                    Err(_) => json!([i]),
+                });
             }
-            rows
-        })).collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+        });
     });
-    println!("{}", json!(out));
 }
 
 /// `spinykit.exe --update` prints the update's error (nothing on success). None if the child couldn't run.
@@ -934,23 +968,107 @@ fn child_update() -> Option<String> {
     if out.status.success() { Some(text) } else { Some(if text.is_empty() { format!("The update stopped before it finished ({}). The signatures you had stay in use. Click Signatures to try again.", out.status) } else { text }) }
 }
 
-/// Runs check_mode in a child process; None if it couldn't (then the caller checks with the light signatures).
-fn deep_check(files: &[(PathBuf, bool)]) -> Option<Vec<(PathBuf, String, Vec<engine::Finding>)>> {
-    use std::io::Write as _;
+/// Programs waiting frozen for their first check.
+static FROZEN: Mutex<std::collections::BTreeSet<u32>> = Mutex::new(std::collections::BTreeSet::new());
+
+fn freeze(pid: u32) {
+    let mut frozen = FROZEN.lock().unwrap();
+    if sys::suspend(pid, true) { frozen.insert(pid); }
+}
+
+fn thaw(pid: u32) {
+    if FROZEN.lock().unwrap().remove(&pid) { sys::suspend(pid, false); }
+}
+
+/// On Quit: lets every waiting program run on, and keeps the lock so none is frozen any more.
+fn thaw_all() {
+    let frozen = FROZEN.lock().unwrap();
+    for pid in frozen.iter() { sys::suspend(*pid, false); }
+    std::mem::forget(frozen);
+}
+
+/// What a child could check (path, sha256, findings), and the files it crashed or hung on.
+type Checked = (Vec<(PathBuf, String, Vec<engine::Finding>)>, Vec<PathBuf>);
+
+/// Runs check_mode in a child process; None if it couldn't start on any file (then the caller checks with the light
+/// signatures). `broke` runs each time a child crashes or gives no result for two minutes.
+fn deep_check(files: &[(PathBuf, bool)], broke: impl Fn()) -> Option<Checked> {
+    let mut cmd = std::process::Command::new(std::env::current_exe().ok()?);
+    cmd.arg("--check");
+    check_in_child(cmd, files, Duration::from_secs(120), broke)
+}
+
+fn check_in_child(mut cmd: std::process::Command, files: &[(PathBuf, bool)], limit: Duration, broke: impl Fn()) -> Option<Checked> {
+    use std::io::{BufRead as _, Write as _};
     use std::os::windows::process::CommandExt;
-    let mut child = std::process::Command::new(std::env::current_exe().ok()?).arg("--check").creation_flags(0x0800_0000)
-        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
-    let input: String = files.iter().map(|(p, dl)| format!("{}{}\n", *dl as u8, p.display())).collect();
-    child.stdin.take()?.write_all(input.as_bytes()).ok()?; // dropped here: the child sees the end of its input
-    let out = child.wait_with_output().ok()?;
-    let v: Value = serde_json::from_slice(&out.stdout).ok().filter(|_| out.status.success())?;
-    Some(v.as_array()?.iter().filter_map(|r| {
-        let found = r[2].as_array()?.iter().map(|f| engine::Finding {
-            kind: if f[0] == "threat" { "threat" } else { "suspicious" },
-            name: f[1].as_str().unwrap_or_default().into(), path: f[2].as_str().unwrap_or_default().into(),
-        }).collect();
-        Some((PathBuf::from(r[0].as_str()?), r[1].as_str()?.to_string(), found))
-    }).collect())
+    use std::process::Stdio;
+    cmd.creation_flags(0x0800_0000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let (mut rows, mut skipped, mut todo) = (vec![], vec![], vec![files.to_vec()]);
+    while let Some(batch) = todo.pop() {
+        let (mut started, mut done) = (HashSet::new(), HashSet::new());
+        if let Ok(mut child) = cmd.spawn() {
+            let (mut stdin, stdout) = (child.stdin.take()?, child.stdout.take()?);
+            let input: String = batch.iter().map(|(p, dl)| format!("{}{}\n", *dl as u8, p.display())).collect();
+            // a thread each, so a child that neither reads nor writes cannot hold us up
+            std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || std::io::BufReader::new(stdout).lines().map_while(Result::ok).try_for_each(|l| tx.send(l)));
+            while let Ok(line) = rx.recv_timeout(limit) {
+                let v: Value = serde_json::from_str(&line).unwrap_or_default();
+                if let Some(i) = v.as_u64() { started.insert(i as usize); }
+                let Some(i) = v[0].as_u64().map(|i| i as usize) else { continue };
+                done.insert(i);
+                if let (Some((path, _)), Some(sha256), Some(found)) = (batch.get(i), v[1].as_str(), v[2].as_array()) {
+                    rows.push((path.clone(), sha256.to_string(), found.iter().map(|f| engine::Finding {
+                        kind: if f[0] == "threat" { "threat" } else { "suspicious" },
+                        name: f[1].as_str().unwrap_or_default().into(), path: f[2].as_str().unwrap_or_default().into(),
+                    }).collect()));
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let left = (0..batch.len()).filter(|i| !done.contains(i));
+        let (open, rest): (Vec<usize>, Vec<usize>) = left.partition(|i| started.contains(i));
+        if open.is_empty() && rest.is_empty() { continue }
+        broke();
+        let pick = |list: Vec<usize>| list.into_iter().map(|i| batch[i].clone()).collect::<Vec<_>>();
+        if open.is_empty() {
+            if started.is_empty() && batch.len() == files.len() { return None }
+            skipped.extend(pick(rest).into_iter().map(|(p, _)| p));
+            continue;
+        }
+        if !rest.is_empty() { todo.push(pick(rest)); }
+        // several were open at once: each alone in a child of its own shows which one it was
+        match &open[..] {
+            [i] => skipped.push(batch[*i].0.clone()),
+            _ => todo.extend(pick(open).into_iter().map(|f| vec![f])),
+        }
+    }
+    Some((rows, skipped))
+}
+
+/// A stand-in child: opens the first three files at once, dies on "crash", hangs on "hang", passes the rest.
+#[test]
+fn a_file_that_breaks_the_child_is_skipped_and_the_rest_checked() {
+    let run = |script: &str, names: &[&str]| {
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        let broke = std::cell::Cell::new(0);
+        let files: Vec<_> = names.iter().map(|n| (PathBuf::from(n), false)).collect();
+        let out = check_in_child(cmd, &files, Duration::from_secs(10), || broke.set(broke.get() + 1));
+        let text = |p: &PathBuf| p.display().to_string();
+        (out.map(|(rows, skipped)| (rows.iter().map(|r| text(&r.0)).collect::<Vec<_>>(), skipped.iter().map(text).collect::<Vec<_>>())), broke.get())
+    };
+    let child = "$o=[Console]::Out; $f=[Console]::In.ReadToEnd().Trim() -split '\n'; $n=[Math]::Min(3,$f.Count); 0..($n-1) | % { $o.WriteLine($_) }
+        for ($i=0; $i -lt $f.Count; $i++) { if ($i -ge 3) { $o.WriteLine($i) }; if ($f[$i] -match 'crash') { exit 3 }; if ($f[$i] -match 'hang') { Start-Sleep 60 }; $o.WriteLine('[' + $i + ',\"aa\",[]]') }";
+    let (out, broke) = run(child, &["ok1", "crash", "hang", "ok2"]);
+    let (mut rows, mut skipped) = out.unwrap();
+    rows.sort();
+    skipped.sort();
+    assert_eq!((rows, skipped, broke), (vec!["ok1".into(), "ok2".into()], vec!["crash".into(), "hang".into()], 3));
+    // a child that never got to a file: no file is to blame, the caller checks them itself
+    assert_eq!(run("exit 3", &["ok1"]), (None, 1));
 }
 
 /// One Spinykit per data folder. The first one gets the lock (held until it exits); a later one hands its request
@@ -1111,7 +1229,10 @@ fn main() -> wry::Result<()> {
             }
             .unwrap()
         })
+        .with_navigation_handler(|url| own_page(&url))
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |req: http::Request<String>| {
+            if !own_page(&req.uri().to_string()) { return }
             let Ok(msg) = serde_json::from_str::<Value>(req.body()) else { return };
             let app = ipc_app.clone();
             std::thread::spawn(move || {
@@ -1168,14 +1289,22 @@ fn main() -> wry::Result<()> {
                     window.request_user_attention(Some(tao::window::UserAttentionType::Informational));
                 }
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => window.set_visible(false),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                use tao::platform::windows::WindowExtWindows;
+                window.set_visible(false);
+                // tao skips that for a window it believes hidden: started minimized and never opened (`synced`)
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(window.hwnd() as _, 0) }; // SW_HIDE
+            }
             Event::UserEvent(UserEvent::Show) => {
                 synced = true;
                 window.set_visible(true);
                 window.set_minimized(false);
                 window.set_focus();
             }
-            Event::UserEvent(UserEvent::Quit) => *flow = ControlFlow::Exit,
+            Event::UserEvent(UserEvent::Quit) => {
+                thaw_all();
+                *flow = ControlFlow::Exit;
+            }
             Event::WindowEvent { event: WindowEvent::Focused(true), .. } if !synced => {
                 synced = true;
                 window.set_visible(true); // already on screen and active: only tao's record changes
