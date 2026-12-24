@@ -816,13 +816,32 @@ pub fn persistence_tasks() -> Vec<Persist> {
     }).collect()
 }
 
+/// A game, film or presentation fills the screen.
+pub fn full_screen() -> bool {
+    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
+    let mut s = 0;
+    let ok = unsafe { SHQueryUserNotificationState(&mut s) } == 0;
+    ok && matches!(s, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+}
+
+pub fn on_battery() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    unsafe { GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 0 } // 255: unknown
+}
+
 /// Free physical memory in MB.
 pub fn free_ram_mb() -> u64 {
+    ram_mb().1
+}
+
+/// (installed, free) physical memory in MB.
+pub fn ram_mb() -> (u64, u64) {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 { return u64::MAX }
-    m.ullAvailPhys >> 20
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 { return (u64::MAX, u64::MAX) }
+    (m.ullTotalPhys >> 20, m.ullAvailPhys >> 20)
 }
 
 /// Puts a hidden window on the taskbar minimized, without it ever showing on screen or taking focus (cloaked

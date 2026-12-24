@@ -174,6 +174,31 @@
   .toggle:hover { background: rgb(255 255 255 / .02); }
   .toggle div { flex: 1; } .toggle b { display: block; font-weight: 600; } .toggle small { display: block; color: var(--muted-fg); font-size: 12.5px; }
   .toggle input { display: none; }
+  /* processor and memory: one block per thread / rule set, with an invisible slider on top (drag, click, arrow keys) */
+  .limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 1px; background: var(--border); }
+  .limit { background: var(--card); padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 12px; --on: var(--primary); }
+  .limit.full { --on: var(--mint); }
+  .limit header { display: flex; justify-content: space-between; align-items: center; } .limit header b { font-weight: 600; }
+  .limit .pill { color: var(--on); background: color-mix(in oklab, var(--on) 14%, transparent); }
+  .limit .big { display: flex; align-items: baseline; gap: 10px; font: 600 36px/1 var(--display); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  .limit .big small { font: 500 12px var(--mono); letter-spacing: 0; color: var(--muted-fg); }
+  .limit > p { color: var(--muted-fg); font-size: 12.5px; }
+  .cells { position: relative; display: flex; align-items: flex-end; gap: 4px; height: 68px; overflow: hidden; border-radius: 6px; }
+  .cells i { flex: 1; min-width: 0; height: 100%; border-radius: 6px; background: var(--border); transition: background .2s; }
+  .cells i.on { background: var(--on); }
+  .toggle select { flex: none; height: 36px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--card2); color: var(--foreground); font: 600 13px var(--body); cursor: pointer; }
+  .toggle select:focus-visible, .seg button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .toggle .acts2 { flex: none; display: flex; gap: 8px; } .toggle .acts2 .btn { height: 34px; font-size: 13px; }
+  .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+  .seg button { display: grid; align-content: start; text-align: left; padding: 10px 14px; border-radius: 11px; border: 1px solid var(--border); background: var(--card2); transition: background .2s, border-color .2s; }
+  .seg button:hover { border-color: rgb(232 178 104 / .4); }
+  .seg button[aria-pressed=true] { background: var(--accent); border-color: var(--primary); }
+  .seg b { display: block; font-weight: 600; } .seg small { color: var(--muted-fg); font-size: 12.5px; }
+  .limits + .toggle { border-top: 1px solid var(--border); cursor: default; }
+  .cells:has(:focus-visible) { outline: 2px solid var(--on); outline-offset: 4px; }
+  /* half a block wider on each side, so a click anywhere on block n means n */
+  .cells input { position: absolute; inset: 0 auto 0 calc(-50% / var(--n)); width: calc(100% + 100% / var(--n)); margin: 0; opacity: 0; appearance: none; cursor: pointer; }
+  .cells input::-webkit-slider-thumb { appearance: none; width: 1px; height: 68px; }
   .switch { width: 38px; height: 22px; border-radius: 99px; background: var(--muted); border: 1px solid var(--border); position: relative; transition: background .3s, border-color .3s; flex: none; }
   .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--muted-fg); transition: transform .3s var(--spring), background .3s; }
   .toggle input:checked + .switch { background: var(--accent); border-color: rgb(232 178 104 / .5); }
@@ -253,7 +278,7 @@
   </nav>
   <div class="foot">
     <div class="chip" id="rtBadge" title="While this app is open: new files in Downloads, Desktop, Startup, Temp and AppData are checked as they arrive, new programs as they start, and decoy documents guard against ransomware">
-      <span class="dot"></span><div><b id="rtText">real-time on</b><span>watching new files</span></div></div>
+      <span class="dot"></span><div><b id="rtText">real-time on</b><span id="rtSub"></span></div></div>
     <button class="chip" id="upd" title="Download the latest signatures"><div><b>Signatures</b><span>updated <span id="updTag" style="display:inline">–</span></span></div>
       <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg></button>
   </div>
@@ -357,17 +382,52 @@
   <div class="settings">
     <div class="group"><h2>Protection</h2>
       <label class="toggle"><div><b>Real-time</b><small>Check new files in Downloads, Desktop, Startup, Temp and AppData as they arrive, and guard documents against ransomware.</small></div><input type="checkbox" id="realtime"><span class="switch"></span></label>
+      <div class="toggle src" id="pauseRow"><div><b>Pause real-time</b><small id="pauseText"></small></div>
+        <div class="acts2"><button class="btn ghost" type="button" data-pause="15">15 minutes</button><button class="btn ghost" type="button" data-pause="60">1 hour</button><button class="btn primary" type="button" data-pause="0">Turn back on</button></div></div>
+      <label class="toggle"><div><b>When malware is found</b><small>Only files that are certainly malware are moved by themselves, and you can restore them. Windows files, mailboxes and files over 64 MB always wait for you.</small></div>
+        <select id="on_threat"><option value="ask">Ask me</option><option value="quarantine">Quarantine it</option></select></label>
+      <label class="toggle"><div><b>Show suspicious files</b><small>Files that look risky but are not known malware. Brand-new malware often shows up here first, so turning this off hides some of it.</small></div><input type="checkbox" id="suspicious"><span class="switch"></span></label>
       <label class="toggle"><div><b>Scan USB drives</b><small>Check USB sticks, SD cards and external disks when they are plugged in.</small></div><input type="checkbox" id="usb"><span class="switch"></span></label>
       <label class="toggle"><div><b>Cloud check</b><small>Ask CIRCL hashlookup about programs. Only SHA-1 hashes are sent, never files.</small></div><input type="checkbox" id="cloud"><span class="switch"></span></label>
+    </div>
+    <div class="group"><h2>Protected folders</h2>
+      <div class="toggle src"><div><b>Watch more folders</b><small>Programs, scripts, archives and documents that arrive in them are checked in real time. A change takes up to a minute to start.</small></div><button class="btn ghost" id="waAdd" type="button">Add folder</button></div>
+      <div id="waList"></div>
     </div>
     <div class="group"><h2>Skipped folders</h2>
       <div class="toggle src"><div><b>Never check these folders</b><small>For folders you trust that slow scans down or cause false alarms. Malware in them will not be found.</small></div><button class="btn ghost" id="exAdd" type="button">Add folder</button></div>
       <div id="exList"></div>
     </div>
+    <div class="group"><h2>Scan speed and memory</h2>
+      <div class="seg" id="modes">
+        <button type="button"><b>Quiet</b><small>Light on this PC, finds less</small></button>
+        <button type="button"><b>Balanced</b><small>Half the processor, full detection</small></button>
+        <button type="button"><b>Maximum</b><small>Fastest, full detection</small></button>
+      </div>
+      <div class="limits">
+        <div class="limit" id="cpuCard"><header><b>Processor</b><span class="pill"></span></header>
+          <div class="big"><span></span><small></small></div>
+          <div class="cells"><input type="range" id="cpu" min="0" aria-label="Processor use during scans"></div><p></p></div>
+        <div class="limit" id="ramCard"><header><b>Memory</b><span class="pill"></span></header>
+          <div class="big"><span></span><small></small></div>
+          <div class="cells"><input type="range" id="ram" min="0" aria-label="Memory use during scans"></div><p></p></div>
+      </div>
+      <div class="toggle src"><div><small id="limText" role="status"></small></div><button class="btn primary" id="limSave" type="button">Save</button></div>
+    </div>
     <div class="group"><h2>Schedule</h2>
-      <label class="toggle"><div><b>Daily scan</b><small>Run a quick scan when the app opens and the last one is over a day old.</small></div><input type="checkbox" id="daily"><span class="switch"></span></label>
-      <label class="toggle"><div><b>Weekly full scan</b><small>Run a full scan when the last one is over a week old and no other scan is running.</small></div><input type="checkbox" id="weekly"><span class="switch"></span></label>
+      <label class="toggle"><div><b>Daily scan</b><small>A quick scan once a day. If the PC was off at that time, it runs when the app opens.</small></div><input type="checkbox" id="daily"><span class="switch"></span></label>
+      <label class="toggle"><div><b>Weekly full scan</b><small>A full scan once a week, when no other scan is running.</small></div><input type="checkbox" id="weekly"><span class="switch"></span></label>
+      <label class="toggle"><div><b>Scan time</b><small>Scheduled scans start within 10 minutes of this hour.</small></div><select id="scan_hour"><option value="">Any time</option></select></label>
+      <label class="toggle"><div><b>Full scan day</b><small>The day for the weekly full scan.</small></div><select id="weekly_day"><option value="">Any day</option></select></label>
+      <label class="toggle"><div><b>Game mode</b><small>While a game, film or presentation fills the screen, scheduled scans pause and pop-ups and sounds stay quiet.</small></div><input type="checkbox" id="game"><span class="switch"></span></label>
+      <label class="toggle"><div><b>Wait for power</b><small>On a laptop, scheduled scans wait until it is plugged in.</small></div><input type="checkbox" id="battery"><span class="switch"></span></label>
       <label class="toggle" id="autoWrap"><div><b>Start with Windows</b><small>Open minimized when you sign in, so real-time watching keeps running.</small></div><input type="checkbox" id="autostart"><span class="switch"></span></label>
+    </div>
+    <div class="group"><h2>Notifications and quarantine</h2>
+      <label class="toggle"><div><b>Windows notifications</b><small>A pop-up when a scan or an update ends.</small></div><input type="checkbox" id="toasts"><span class="switch"></span></label>
+      <label class="toggle"><div><b>Sound</b><small>A short sound when a scheduled scan or a USB check ends.</small></div><input type="checkbox" id="sound"><span class="switch"></span></label>
+      <label class="toggle"><div><b>Empty old quarantine</b><small>Deletes quarantined files for good once they are this old. They can not be restored after that.</small></div>
+        <select id="keep_days"><option value="0">Never</option><option value="30">After 30 days</option><option value="60">After 60 days</option><option value="90">After 90 days</option></select></label>
     </div>
     <div class="group"><h2>Signatures</h2>
       <div class="toggle src"><div><b>Daily signature updates</b><small>Malware hashes, YARA rules, and the newest MalwareBazaar samples and URLhaus addresses, prepared by Spinykit every day. Nothing to set up.</small></div><span class="pill" id="srcPill">Active</span></div>
@@ -510,12 +570,77 @@
     $('rules').textContent = rules ? `+ ${rules.toLocaleString()} rules` : 'no YARA rules yet';
     $('updTag').textContent = ago(info.updated);
     $('qCount').textContent = info.quarantined;
-    for (const k of ['cloud', 'realtime', 'daily', 'weekly', 'usb', 'autostart']) $(k).checked = info[k];
+    for (const k of SWITCHES) $(k).checked = info[k];
+    for (const k of SELECTS) $(k).value = info[k] ?? '';
     $('abuseKey').placeholder = info.abuse_key ? 'saved (type to replace)' : 'not set';
     $('abuseClear').hidden = !info.abuse_key;
     showSource(!!info.abuse_key);
     $('autoWrap').style.display = info.windows ? '' : 'none';
-    showRealtime(info.realtime);
+    pc = info;
+    showRealtime();
+    fillLimits();
+  }
+
+  const SWITCHES = ['cloud', 'realtime', 'daily', 'weekly', 'usb', 'autostart', 'suspicious', 'game', 'battery', 'toasts', 'sound'];
+  const SELECTS = ['on_threat', 'keep_days', 'scan_hour', 'weekly_day'];
+  for (let h = 0; h < 24; h++) $('scan_hour').add(new Option(`${String(h).padStart(2, '0')}:00`, h));
+  ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].forEach((d, i) => $('weekly_day').add(new Option(d, i)));
+
+  // the scheduled scan that should start now, if any; `now` only for checks
+  function dueScan(i, now = new Date()) {
+    if (i.hold) return null;
+    const due = (last, days, day) => {
+      if (i.scan_hour == null && day == null) return now / 1000 - last > days * 86400;
+      const slot = new Date(now);  // the latest chosen hour (and weekday) that has passed
+      slot.setHours(i.scan_hour ?? 0, 0, 0, 0);
+      if (day != null) slot.setDate(slot.getDate() - (slot.getDay() - day + 7) % 7);
+      if (slot > now) slot.setDate(slot.getDate() - (day == null ? 1 : 7));
+      if (day == null) slot.setDate(slot.getDate() - days + 1);
+      return last < slot / 1000;
+    };
+    return i.daily && due(i.last_quick, 1, null) ? 'quick' : i.weekly && due(i.last_full, 7, i.weekly_day) ? 'full' : null;
+  }
+
+  // Quiet, Balanced, Maximum: [threads, deep rule sets]
+  const modes = () => { const n = pc.cpu_threads, all = pc.ram_steps.length - 1; return [[Math.ceil(n / 4), all >> 1], [Math.ceil(n / 2), all], [n, all]]; };
+
+  let pc;
+  function fillLimits() {
+    const info = pc;
+    cells('cpu', info.cpu_threads, info.scan_threads, n => 30 + 70 * n / info.cpu_threads);
+    cells('ram', info.ram_steps.length, info.rule_parts + 1, () => 100);  // first block: the basic rules, always loaded
+    $('ramCard').hidden = info.ram_steps.length < 2;  // no deep rules downloaded yet: nothing to choose
+    showLimits();
+  }
+
+  function cells(id, n, value, height) {
+    const box = $(id).parentElement;
+    for (const i of box.querySelectorAll('i')) i.remove();
+    for (let k = 1; k <= n; k++) box.append(Object.assign(document.createElement('i'), { style: `height:${height(k)}%` }));
+    box.style.setProperty('--n', n);
+    $(id).max = n + 1; $(id).value = value;
+  }
+  const limit = id => Math.min(Math.max(+$(id).value, 1), $(id).max - 1);
+  function showLimits() {
+    const cpu = limit('cpu'), parts = limit('ram') - 1, all = pc.ram_steps.length - 1, share = Math.round(100 * cpu / pc.cpu_threads);
+    const mb = pc.ram_steps[parts] + 20 * cpu;  // each thread takes about 20 MB
+    const card = (id, n, pill, big, small, text) => {
+      const c = $(id + 'Card');
+      c.querySelectorAll('i').forEach((e, k) => e.classList.toggle('on', k < n));
+      c.querySelector('.pill').textContent = pill; c.querySelector('.big span').textContent = big;
+      c.querySelector('.big small').textContent = small; c.querySelector('p').textContent = text;
+      $(id).setAttribute('aria-valuetext', `${big}, ${small}`);
+    };
+    card('cpu', cpu, share <= 25 ? 'Quiet' : share <= 60 ? 'Balanced' : 'Fast', `${share}%`, `${cpu} of ${pc.cpu_threads} threads`,
+      'Lower is quieter but slower. Your other programs always go first.');
+    card('ram', parts + 1, parts === all ? 'Full detection' : 'Finds less', `${(mb / 1024).toFixed(1)} GB`,
+      `about ${Math.round(100 * mb / pc.ram_total)}% of your ${Math.round(pc.ram_total / 1024)} GB`,
+      parts === all ? 'Every detection rule is used during scans.' : `${all - parts} of ${all} deep rule sets are off, so scans miss more malware.`);
+    $('ramCard').classList.toggle('full', parts === all);
+    modes().forEach(([c, p], k) => $('modes').children[k].setAttribute('aria-pressed', c === cpu && p === parts));
+    const changed = cpu !== pc.scan_threads || parts !== pc.rule_parts;
+    $('limSave').disabled = !changed;
+    $('limText').textContent = changed ? 'Not saved yet.' : 'Saved. Scans use this from the next one on.';
   }
 
   // own key: this PC builds the signatures, Spinykit's daily bundle is not used
@@ -524,16 +649,24 @@
     $('srcPill').classList.toggle('off', own);
   }
 
-  function showRealtime(on) {
+  function showRealtime() {
+    const left = pc.paused * 1000 - Date.now(), paused = pc.realtime && left > 0, on = pc.realtime && !paused;
+    const until = new Date(pc.paused * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
     $('rtBadge').classList.toggle('off', !on);
-    $('rtText').textContent = on ? 'real-time on' : 'real-time off';
+    $('rtText').textContent = on ? 'real-time on' : paused ? `paused until ${until}` : 'real-time off';
+    $('rtSub').textContent = on ? 'watching new files' : 'new files are not checked';
+    $('pauseRow').hidden = !pc.realtime;
+    $('pauseText').textContent = paused ? `Paused until ${until}. New files and programs are not checked until then.` : 'It turns itself back on. New files and programs are not checked meanwhile.';
+    for (const b of document.querySelectorAll('[data-pause]')) b.hidden = (b.dataset.pause === '0') !== paused;
+    clearTimeout(showRealtime.timer);
+    if (paused) showRealtime.timer = setTimeout(showRealtime, left + 500);
   }
 
   // Memory, registry, hosts-file and certificate findings are not a file Quarantine/Ignore could act on, and a bad
   // command line is the fault of its caller, not of the host program (often powershell.exe or cmd.exe).
   const isFile = (name, path) => !/^(HK(CU|LM)\\|Certificate )| line \d+$/.test(path)
     && !/^(Memory |Injected code|Module changed|Program file deleted)/.test(name) && !name.includes('(command line: ')
-    && !name.includes('(typed in PowerShell: ') && !path.startsWith('Run box history') && !path.startsWith('Browser extension:'); // a command, not the history file
+    && !name.includes('file quarantined)') && !name.includes('(typed in PowerShell: ') && !path.startsWith('Run box history') && !path.startsWith('Browser extension:'); // a command, not the history file
 
   // A log row for a finding, with Quarantine / Ignore when they can work.
   function findingRow(kind, name, path, tag) {
@@ -585,6 +718,7 @@
           [...(threats ? [['Quarantine all', 'danger', quarantineAll]] : []), ...(threats || susp ? [['View detections', 'ghost', () => show('nView')]] : [])], 'summary ' + (threats ? 'bad' : susp ? 'warn' : 'ok'));
       }
     },
+    quarantined(n) { $('qCount').textContent = n; },
     updated(info, error) {
       $('upd').classList.remove('busy');
       for (const id of ['quick', 'full', 'custom']) $(id).disabled = document.body.className === 'scanning';
@@ -612,7 +746,7 @@
       const file = path.split(' > ')[0];
       const title = name.startsWith('Ransomware') ? 'Possible <em>ransomware</em> at work'
         : kind === 'threat' ? 'New file is <em>malware</em>' : 'New file looks <em>suspicious</em>';
-      toast(title, `${name} · ${file}`, [
+      toast(title, `${name} · ${file}`, !isFile(name, path) ? [['View detections', 'ghost', () => show('nView')]] : [
         ['Quarantine', 'danger', () => act(path, name, 'q')],
         ['Ignore', 'ghost', () => act(path, name, 'i')],
         ['Show in Explorer', 'ghost', () => api().reveal(file)],
@@ -707,12 +841,12 @@
     requestAnimationFrame(() => requestAnimationFrame(() => v.classList.remove('enter')));
     if (id === 'qView') renderQuarantine(await api().quarantine_list());
     if (id === 'nView' || id === 'iView') loadNotes();
-    if (id === 'sView') renderExcludes();
+    if (id === 'sView') { renderExcludes(); renderWatched(); fillLimits(); }  // unsaved limits are dropped
   }
 
-  async function renderExcludes() {
-    const list = $('exList');
-    const dirs = await api().excludes();
+  const renderExcludes = async () => folders($('exList'), await api().excludes(), async dir => excluded(await api().exclude_remove(dir)));
+  const renderWatched = async () => folders($('waList'), await api().watched(), async dir => { await api().watch_remove(dir); renderWatched(); });
+  function folders(list, dirs, remove) {
     list.innerHTML = '';
     for (const dir of dirs) {
       const row = document.createElement('div');
@@ -720,7 +854,7 @@
       row.innerHTML = '<div><small></small></div><button class="btn ghost" type="button">Remove</button>';
       row.querySelector('small').textContent = dir;
       row.querySelector('button').setAttribute('aria-label', `Remove ${dir}`);
-      row.querySelector('button').onclick = async () => excluded(await api().exclude_remove(dir));
+      row.querySelector('button').onclick = () => remove(dir);
       list.append(row);
     }
   }
@@ -883,7 +1017,19 @@
     const setKey = v => { api().set_abuse_key(v); $('abuseKey').value = ''; $('abuseKey').placeholder = v ? 'saved (type to replace)' : 'not set'; $('abuseClear').hidden = !v; showSource(!!v); };
     $('abuseKey').onchange = e => e.target.value.trim() && setKey(e.target.value.trim());
     $('abuseClear').onclick = () => setKey('');
-    for (const k of ['cloud', 'realtime', 'daily', 'weekly', 'usb', 'autostart']) $(k).onchange = e => { api().set_option(k, e.target.checked); if (k === 'realtime') showRealtime(e.target.checked); };
+    for (const k of SWITCHES) $(k).onchange = e => { api().set_option(k, e.target.checked); pc[k] = e.target.checked; showRealtime(); };
+    for (const k of SELECTS) $(k).onchange = e => api().set_value(k, e.target.value === '' ? null : k === 'on_threat' ? e.target.value : +e.target.value);
+    for (const b of document.querySelectorAll('[data-pause]')) b.onclick = async () => { pc.paused = await api().pause(+b.dataset.pause); showRealtime(); };
+    $('waAdd').onclick = async () => { await api().watch_add(); renderWatched(); };
+    [...$('modes').children].forEach((b, k) => b.onclick = () => { const [cpu, parts] = modes()[k]; $('cpu').value = cpu; $('ram').value = parts + 1; showLimits(); });
+    $('cpu').oninput = $('ram').oninput = showLimits;
+    for (const id of ['cpu', 'ram']) $(id).onchange = () => { $(id).value = limit(id); };
+    $('limSave').onclick = async () => {
+      const cpu = limit('cpu'), parts = limit('ram') - 1;
+      await api().set_limits(cpu, parts === pc.ram_steps.length - 1 ? null : parts);  // all: also ones that come later
+      Object.assign(pc, { scan_threads: cpu, rule_parts: parts });
+      showLimits();
+    };
     for (const a of document.querySelectorAll('[data-url]')) a.onclick = () => api().open_url(a.dataset.url);
     $('tourAgain').onclick = tour;
     $('exAdd').onclick = async () => excluded(await api().exclude_add());
@@ -894,13 +1040,12 @@
     const auto = what => start(() => what === 'quick' ? api().quick_scan('auto') : api().full_scan('auto'), what, true);
     if (await ui.open()) {}                 // started from Explorer's menu: that scan comes first
     else if (info.stale) {}                 // updating first: the 10-minute check below starts the scan after
-    else if (info.due) auto('quick');       // daily quick scan
-    else if (info.weekly_due) auto('full'); // weekly full scan
+    else if (dueScan(info)) auto(dueScan(info));
     // the app often stays open for days (started with Windows): look again every 10 minutes
     setInterval(async () => {
       if ($('full').disabled) return;
-      const i = await api().info();
-      if (i.due) auto('quick'); else if (i.weekly_due) auto('full');
+      const what = dueScan(await api().info());
+      if (what) auto(what);
     }, 600000);
   });
 </script>

@@ -1395,10 +1395,16 @@ pub fn walk(roots: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> + Send {
     })
 }
 
-/// Threads a scan checks files on, each with its own Scanners: about a quarter of the processor, so a scan can run
-/// while the user works.
+pub fn cpu_threads() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get())
+}
+
+/// Threads a scan checks files on, each with its own Scanners: the user's choice in Settings, else half the
+/// processor (they run at the lowest priority, so the user's programs go first).
 pub fn workers() -> usize {
-    std::thread::available_parallelism().map_or(2, |n| n.get()).div_ceil(4).clamp(2, 4)
+    let n = cpu_threads();
+    let chosen = crate::store::read_json(&data_dir().join("settings.json"))["scan_threads"].as_u64();
+    chosen.map_or(n.div_ceil(2), |c| c.max(1) as usize).min(n)
 }
 
 /// Checks `paths` on `workers()` threads and calls `on_find` for each finding and `on_file(path, sha1 for programs)`.

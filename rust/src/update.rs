@@ -361,7 +361,21 @@ fn install_bundle(dir: &Path) -> Result<Value, String> {
 
 /// Whether the compiled ClamAV body rules (body-0.yrx, body-1.yrx, ...) are there.
 pub fn has_body_rules(dir: &Path) -> bool {
-    dir.join("body-0.yrx").exists()
+    body_parts(dir).1 > 0
+}
+
+/// ClamAV body-rule parts on disk, and how many of them scans load: the user's RAM choice in Settings, else all.
+pub fn body_parts(dir: &Path) -> (usize, usize) {
+    let all = (0..).take_while(|i| dir.join(format!("body-{i}.yrx")).exists()).count();
+    let chosen = read_json(&dir.join("settings.json"))["rule_parts"].as_u64();
+    (all, chosen.map_or(all, |c| all.min(c as usize)))
+}
+
+/// About how much RAM (MB) a scan with `parts` body-rule parts takes, without its threads. Measured on 0.5.0.
+pub fn scan_ram_mb(dir: &Path, parts: usize) -> u64 {
+    let size = |n: String| std::fs::metadata(dir.join(n)).map_or(0, |m| m.len());
+    let deep = if parts == 0 { 0 } else { size("extended.yrx".into()) + size("text.yrx".into()) + size("member.yrx".into()) };
+    110 + (((deep + (0..parts).map(|i| size(format!("body-{i}.yrx"))).sum::<u64>()) * 5 / 2) >> 20)
 }
 
 /// Compiles converted ClamAV rules in parts of 70k, one after the other: one big compile needed ~6 GB of RAM, a
@@ -435,8 +449,9 @@ pub fn sig_file_hashes(dir: &Path) -> serde_json::Map<String, Value> {
 
 pub fn load_sigs(dir: &Path, deep: bool) -> Sigs {
     use sha2::Digest;
+    let (all, parts) = body_parts(dir);
     // ClamAV's body rules need ~800 MB; on a PC short of memory scan with the rest instead of pushing it into swap
-    let deep = deep && crate::sys::free_ram_mb() >= 1500;
+    let deep = deep && (all == 0 || parts > 0) && crate::sys::free_ram_mb() >= scan_ram_mb(dir, parts) + 400;
     let meta = read_json(&dir.join("version.json"));
     // files the last update recorded: missing or different ones mean something changed them (malware blinding us)
     let want = meta["files"].as_object().cloned().unwrap_or_default();
@@ -460,7 +475,7 @@ pub fn load_sigs(dir: &Path, deep: bool) -> Sigs {
     };
     // manual scans: YARA Forge extended (a superset of core) when it was downloaded
     let rules = if deep && dir.join("extended.yrx").exists() { load("extended.yrx") } else { load("rules.yrx") };
-    let deep: Vec<yara_x::Rules> = if deep { (0..).map_while(|i| dir.join(format!("body-{i}.yrx")).exists().then(|| load(&format!("body-{i}.yrx")))).flatten().collect() } else { vec![] };
+    let deep: Vec<yara_x::Rules> = if deep { (0..parts).filter_map(|i| load(&format!("body-{i}.yrx"))).collect() } else { vec![] };
     let folder = dir.join(meta["clam_dir"].as_str().unwrap_or("-"));
     for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = old.file_name().to_string_lossy().to_string();
@@ -470,7 +485,7 @@ pub fn load_sigs(dir: &Path, deep: bool) -> Sigs {
     }
     let clam = Clam::open(&folder).ok();
     let ver = format!("{}|{}", meta["rules"].as_str().unwrap_or(""), if clam.is_some() { meta["clam"].as_str().unwrap_or("") } else { "" });
-    let ver = if !deep.is_empty() { ver + "|deep" } else { ver } + "|b5"; // b5: behaviour.yar, normalized-text rules and program model version, bump on change // cached hits from a lighter scan don't count
+    let ver = if deep.is_empty() { ver } else if parts < all { format!("{ver}|deep{parts}") } else { ver + "|deep" } + "|b5"; // b5: behaviour.yar, normalized-text rules and program model version, bump on change // cached hits from a lighter scan don't count
     let (norm, member) = if deep.is_empty() { (None, None) } else { (load("text.yrx"), load("member.yrx")) };
     let changed = changed.into_inner();
     Sigs { known, rules, deep, norm, member, clam, ver, changed }
@@ -484,6 +499,19 @@ fn fresh_list_keeps_only_hashes_and_refuses_short_lists() {
     assert!(list.starts_with(&format!("{:064x}\n", 0)));
     assert!(fresh_list("<html>rate limited</html>").is_none());
     assert!(fresh_list(&csv[..csv.len() / 2]).is_none());
+}
+
+#[test]
+fn ram_choice_limits_the_body_rules() {
+    let d = std::env::temp_dir().join(format!("spinykit-parts-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    for i in 0..3 { std::fs::write(d.join(format!("body-{i}.yrx")), vec![0; 4 << 20]).unwrap() }
+    let set = |v: &str| { std::fs::write(d.join("settings.json"), v).unwrap(); body_parts(&d) };
+    let got = [set("{}"), set(r#"{"rule_parts":2}"#), set(r#"{"rule_parts":0}"#), set(r#"{"rule_parts":9}"#)];
+    let ram: Vec<u64> = (0..=3).map(|n| scan_ram_mb(&d, n)).collect();
+    std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!(got, [(3, 3), (3, 2), (3, 0), (3, 3)]);
+    assert!(ram.is_sorted_by(|a, b| a < b));
 }
 
 #[test]

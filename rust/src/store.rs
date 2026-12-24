@@ -120,6 +120,23 @@ pub fn forget(qid: &str, qdir: &Path) {
     }
 }
 
+/// Deletes quarantined files older than `days` for good (the user's choice in Settings; 0: never).
+pub fn clean_quarantine(qdir: &Path, days: u64) -> usize {
+    let old = |v: &Value| days > 0 && v["time"].as_f64().is_some_and(|t| t > 0.0 && now() - t > days as f64 * 86400.0);
+    let ids: Vec<String> = list_quarantine(qdir).iter().filter(|v| old(v)).filter_map(|v| v["id"].as_str().map(String::from)).collect();
+    ids.iter().for_each(|id| forget(id, qdir));
+    ids.len()
+}
+
+/// Whether "quarantine malware by itself" may take the file of a finding away. Not Windows' own files, mailboxes or
+/// big archives: there a false alarm, or one bad item among many good ones, costs more than asking.
+pub fn may_auto_quarantine(kind: &str, path: &str) -> bool {
+    let real = path.split(" > ").next().unwrap_or(path).to_lowercase();
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase() + "\\";
+    kind == "threat" && !real.starts_with(&windows) && ![".pst", ".ost", ".mbox", ".mbx", ".dbx"].iter().any(|e| real.ends_with(e))
+        && std::fs::metadata(&real).is_ok_and(|m| m.is_file() && m.len() <= crate::engine::MAX_BYTES)
+}
+
 pub fn load_ignore(file: &Path) -> HashSet<String> {
     serde_json::from_value(read_json(file)).unwrap_or_default()
 }
@@ -144,6 +161,26 @@ pub fn dir_entry(dir: &Path) -> String {
 /// The excluded folders `path` is in (or is).
 pub fn excluded_by<'a>(path: &'a Path, ignored: &'a HashSet<String>) -> impl Iterator<Item = String> + 'a {
     path.ancestors().map(dir_entry).filter(|d| ignored.contains(d))
+}
+
+#[test]
+fn quarantine_rules_from_settings() {
+    let d = std::env::temp_dir().join(format!("spinykit-qclean-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    for (id, age) in [("old", 40.0), ("new", 10.0)] {
+        std::fs::write(d.join(format!("{id}.bin")), b"x").unwrap();
+        write_json(&d.join(format!("{id}.json")), &json!({"path": "x", "time": now() - age * 86400.0})).unwrap();
+    }
+    write_json(&d.join("undated.json"), &json!({"path": "x"})).unwrap();
+    assert_eq!([clean_quarantine(&d, 0), clean_quarantine(&d, 60), clean_quarantine(&d, 30)], [0, 0, 1]);
+    assert!(!d.join("old.bin").exists() && d.join("new.bin").exists() && d.join("undated.json").exists());
+
+    let put = |n: &str| { let p = d.join(n); std::fs::write(&p, b"x").unwrap(); p.to_string_lossy().into_owned() };
+    let (exe, mbox) = (put("a.exe"), put("mail.mbox"));
+    assert!(may_auto_quarantine("threat", &exe) && may_auto_quarantine("threat", &format!("{exe} > inner.exe")));
+    assert!(!may_auto_quarantine("suspicious", &exe) && !may_auto_quarantine("threat", &mbox));
+    assert!(!may_auto_quarantine("threat", r"C:\Windows\System32\notepad.exe") && !may_auto_quarantine("threat", r"HKCU\Software\Run"));
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 // --- real-time watch ----------------------------------------------------------------------

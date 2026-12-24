@@ -20,7 +20,7 @@ mod tests;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -67,6 +67,7 @@ struct App {
     loaded: Condvar,
     busy: Mutex<()>, // one scan or update at a time
     stop: AtomicBool,
+    paused: AtomicU64, // real-time protection is off until this time (epoch seconds); not saved, a restart ends it
     settings: Mutex<Value>,
     notes: Mutex<()>, // notifications.json is written from several threads
     proxy: Mutex<EventLoopProxy<UserEvent>>,
@@ -92,12 +93,40 @@ impl App {
         self.settings.lock().unwrap()[name].as_bool().unwrap_or(false)
     }
 
+    /// Real-time protection is on and not paused.
+    fn watching(&self) -> bool {
+        self.setting("realtime") && now() as u64 >= self.paused.load(Relaxed)
+    }
+
+    /// Scheduled scans wait: a game or film fills the screen, or the laptop runs on battery.
+    fn hold(&self) -> bool {
+        self.setting("game") && sys::full_screen() || self.setting("battery") && sys::on_battery()
+    }
+
+    /// The user's own folders for real-time protection.
+    fn watch_dirs(&self) -> Vec<String> {
+        serde_json::from_value(self.settings.lock().unwrap()["watch_dirs"].clone()).unwrap_or_default()
+    }
+
+    /// What checking files found, as the user wants it (Settings): suspicious files left out, malware quarantined.
+    fn handle(&self, found: Vec<engine::Finding>) -> Vec<Value> {
+        let (suspicious, quarantine) = (self.setting("suspicious"), self.settings.lock().unwrap()["on_threat"] == "quarantine");
+        found.into_iter().filter(|f| suspicious || f.kind != "suspicious").map(|f| {
+            let moved = quarantine && store::may_auto_quarantine(f.kind, &f.path) && store::quarantine(&f.path, &f.name, &Self::qdir()).is_ok();
+            if moved { self.js("quarantined", &[json!(store::list_quarantine(&Self::qdir()).len())]); }
+            json!([f.kind, format!("{}{}", f.name, if moved { " (file quarantined)" } else { "" }), f.path])
+        }).collect()
+    }
+
     fn save(&self) {
         let _ = write_json(&data_dir().join("settings.json"), &self.settings.lock().unwrap());
     }
 
     /// A Windows notification (Action Center) from "Spinykit Antivirus"; clicking it opens the window.
     fn notify(&self, title: &str, text: &str) {
+        if !self.setting("toasts") || self.setting("game") && sys::full_screen() {
+            return;
+        }
         let icon = data_dir().join("icon.png");
         let p = self.proxy.lock().unwrap().clone();
         let _ = tauri_winrt_notification::Toast::new(sys::APP_ID).title(title).text1(text)
@@ -115,7 +144,7 @@ impl App {
         let mut all = items;
         if let Some(s) = &summary {
             all.push(json!(["info", s, ""]));
-            unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40) }; // MB_ICONASTERISK
+            if self.setting("sound") && !(self.setting("game") && sys::full_screen()) { unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40) }; } // MB_ICONASTERISK
         }
         if all.is_empty() {
             return;
@@ -135,7 +164,11 @@ impl App {
         let meta = read_json(&data_dir().join("version.json"));
         let s = self.settings.lock().unwrap().clone();
         let updated = meta["updated"].as_f64().unwrap_or(0.0);
+        let (all, parts) = update::body_parts(&data_dir());
         json!({
+            // Settings, "Scan speed and memory": what this PC has, what scans may take
+            "cpu_threads": engine::cpu_threads(), "scan_threads": engine::workers(), "rule_parts": parts, "ram_total": sys::ram_mb().0,
+            "ram_steps": (0..=all).map(|n| update::scan_ram_mb(&data_dir(), n)).collect::<Vec<_>>(), // MB with 0, 1, 2... rule parts
             "version": env!("CARGO_PKG_VERSION"),
             "hashes": sigs.known.len(), "rules": sigs.rules.as_ref().map_or(0, |r| r.iter().len()),
             "clam": sigs.clam.as_ref().map_or(0, |c| c.len()),
@@ -144,8 +177,9 @@ impl App {
             "abuse_key": s["abuse_key"].as_str().is_some_and(|k| !k.is_empty()), // only whether one is set // no rules (deleted, quarantined): fetch again
             "cloud": s["cloud"], "realtime": s["realtime"], "daily": s["daily"], "usb": s["usb"], "weekly": s["weekly"], "autostart": sys::get_autostart("Spinykit"),
             "windows": true, "welcomed": s["welcomed"].as_bool().unwrap_or(false),
-            "due": s["daily"].as_bool().unwrap_or(false) && now() - s["last_quick"].as_f64().unwrap_or(0.0) > 86400.0,
-            "weekly_due": s["weekly"].as_bool().unwrap_or(false) && now() - s["last_full"].as_f64().unwrap_or(0.0) > 7.0 * 86400.0,
+            "last_quick": s["last_quick"], "last_full": s["last_full"], "scan_hour": s["scan_hour"], "weekly_day": s["weekly_day"], "hold": self.hold(),
+            "suspicious": s["suspicious"], "game": s["game"], "battery": s["battery"], "toasts": s["toasts"], "sound": s["sound"],
+            "on_threat": s["on_threat"], "keep_days": s["keep_days"], "paused": self.paused.load(Relaxed),
             "quarantined": store::list_quarantine(&Self::qdir()).len(),
         })
     }
@@ -164,12 +198,51 @@ impl App {
                         self.settings.lock().unwrap()["autostart"] = json!(on); // what the user wants, so a removal is undone
                         self.save();
                     }
-                    n @ ("cloud" | "realtime" | "daily" | "usb" | "weekly" | "welcomed") => {
+                    n @ ("cloud" | "realtime" | "daily" | "usb" | "weekly" | "welcomed" | "suspicious" | "game" | "battery" | "toasts" | "sound") => {
                         self.settings.lock().unwrap()[n] = json!(on);
                         self.save();
                     }
                     _ => {}
                 }
+                Value::Null
+            }
+            "set_value" => {
+                let v = args.get(1).cloned().unwrap_or_default();
+                let ok = match (arg(0).as_str(), v.as_u64()) {
+                    ("on_threat", _) => v == "ask" || v == "quarantine",
+                    ("keep_days", Some(n)) => matches!(n, 0 | 30 | 60 | 90),
+                    ("scan_hour", n) => n.map_or(v.is_null(), |n| n < 24),
+                    ("weekly_day", n) => n.map_or(v.is_null(), |n| n < 7), // 0: Sunday
+                    _ => false,
+                };
+                if ok {
+                    self.settings.lock().unwrap()[arg(0)] = v;
+                    self.save();
+                }
+                json!(ok)
+            }
+            "pause" => {
+                let minutes = args.first().and_then(Value::as_u64).unwrap_or(0).min(60); // 0: protection back on
+                self.paused.store(if minutes > 0 { now() as u64 + minutes * 60 } else { 0 }, Relaxed);
+                json!(self.paused.load(Relaxed))
+            }
+            "watched" => json!(self.watch_dirs()),
+            "watch_add" | "watch_remove" => {
+                let mut dirs = self.watch_dirs();
+                if f == "watch_remove" {
+                    dirs.retain(|d| *d != arg(0));
+                } else if let Some(d) = rfd::FileDialog::new().pick_folder().map(|d| d.to_string_lossy().into_owned()) && !dirs.contains(&d) {
+                    dirs.push(d);
+                }
+                self.settings.lock().unwrap()["watch_dirs"] = json!(dirs);
+                self.save();
+                json!({"ok": true})
+            }
+            "set_limits" => {
+                for (i, n) in ["scan_threads", "rule_parts"].into_iter().enumerate() {
+                    self.settings.lock().unwrap()[n] = json!(args.get(i).and_then(Value::as_u64)); // null: the default
+                }
+                self.save();
                 Value::Null
             }
             "set_abuse_key" => {
@@ -328,9 +401,19 @@ impl App {
         for e in store::excluded_by(std::path::Path::new(what), &ignored.clone()) {
             ignored.remove(&e);
         }
+        // a scheduled scan pauses while a game or film fills the screen (checked every 2 s, not per file)
+        let mut checked = Instant::now();
+        let paths = paths.inspect(move |_| if auto && checked.elapsed() > Duration::from_secs(2) {
+            while self.hold() && !self.stop.load(Relaxed) { std::thread::sleep(Duration::from_secs(2)); }
+            checked = Instant::now();
+        });
+        let suspicious = self.setting("suspicious");
         let mut flagged = HashSet::new();
         let got = std::cell::RefCell::new(vec![]); // findings, for Notifications when `auto`
         let emit = |kind: &str, name: &str, path: &str| {
+            if kind == "suspicious" && !suspicious {
+                return;
+            }
             self.js("finding", &[json!(kind), json!(name), json!(path)]);
             got.borrow_mut().push(json!([kind, name, path]));
         };
@@ -347,7 +430,7 @@ impl App {
             },
             |f| {
                 flagged.insert(f.path.clone());
-                emit(f.kind, &f.name, &f.path);
+                for v in self.handle(vec![f]) { emit(v[0].as_str().unwrap(), v[1].as_str().unwrap(), v[2].as_str().unwrap()); }
             });
         if let Some(t) = tasks.and_then(|t| t.join().ok()) {
             let files: Vec<PathBuf> = t.iter().flat_map(|e| sys::files_in_command(&e.command)).collect();
@@ -435,7 +518,9 @@ impl App {
         let extra: Vec<PathBuf> = [env("TEMP"), env("APPDATA"), env("LOCALAPPDATA")].into_iter().flatten().collect();
         let low = |p: &std::path::Path| PathBuf::from(p.to_string_lossy().to_lowercase());
         let under = |p: &std::path::Path, dirs: &[PathBuf]| dirs.iter().any(|d| low(p).starts_with(d));
-        let roots: Vec<PathBuf> = full.iter().chain(&extra).filter(|d| d.is_dir()).cloned().collect();
+        let own_dirs = self.watch_dirs();
+        let own: Vec<PathBuf> = own_dirs.iter().map(PathBuf::from).collect();
+        let roots: Vec<PathBuf> = full.iter().chain(&extra).chain(&own).filter(|d| d.is_dir()).cloned().collect();
         let lroots: Vec<PathBuf> = roots.iter().map(|d| low(d)).collect();
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut watchers = sys::Watchers::new(tx.clone());
@@ -453,6 +538,7 @@ impl App {
             }
         }
         let full: Vec<PathBuf> = full.iter().map(|d| low(d)).collect();
+        let own: Vec<PathBuf> = own.iter().map(|d| low(d)).collect();
         let (downloads, startup) = (full[0].clone(), full[2].clone());
         let skip = [low(&data_dir())]; // our own cache, quarantine and WebView2 profile
         let (mut pending, mut alarmed, mut repair) = (store::Pending::new(), HashMap::<PathBuf, Instant>::new(), false);
@@ -461,6 +547,9 @@ impl App {
         loop {
             // a folder watcher whose thread ended (folder deleted and made again, handle gone bad) starts over
             if Instant::now() >= revive {
+                if self.watch_dirs() != own_dirs {
+                    return; // folders added or removed in Settings: our caller starts this again with the new list
+                }
                 for r in watchers.revive() {
                     log_event(&format!("folder watcher for {} stopped; restarted", r.display()));
                 }
@@ -473,7 +562,7 @@ impl App {
                 if let Some(p) = decoys.iter().find(|d| low(d) == low(&p)).cloned() {
                     // a timer stops one ransomware run from raising a toast per write
                     let quiet = alarmed.get(&p).is_some_and(|t| t.elapsed() < Duration::from_secs(10));
-                    if self.setting("realtime") && store::decoy_changed(&p, &bait) {
+                    if self.watching() && store::decoy_changed(&p, &bait) {
                         if !quiet {
                             alarmed.insert(p.clone(), Instant::now());
                             self.ransomware(&p);
@@ -495,12 +584,12 @@ impl App {
                 repair = decoys.iter().any(|d| d.parent().is_some_and(|p| p.is_dir()) && store::decoy_changed(d, &bait));
             }
             let ready = store::settle(&mut pending);
-            if !self.setting("realtime") || ready.is_empty() {
+            if !self.watching() || ready.is_empty() {
                 continue;
             }
             // a new program, script, archive or document in Downloads/Desktop/Startup gets ClamAV's body rules too,
             // in a short-lived child process: its ~1 GB is gone when it exits (freed in-process, Windows' heap kept it)
-            let deep = ready.iter().any(|p| under(p, &full) && engine::wants_yara(&engine::ext_of(&p.to_string_lossy()), &[]));
+            let deep = ready.iter().any(|p| (under(p, &full) || under(p, &own)) && engine::wants_yara(&engine::ext_of(&p.to_string_lossy()), &[]));
             let ignored = store::load_ignore(&data_dir().join("ignore.json"));
             let files: Vec<(PathBuf, bool)> = ready.iter().map(|p| (p.clone(), low(p).starts_with(&downloads))).collect();
             let results = if deep && update::has_body_rules(&data_dir()) { deep_check(&files) } else { None }.unwrap_or_else(|| {
@@ -517,8 +606,8 @@ impl App {
                     // classic persistence spot
                     found.push(engine::Finding { kind: "suspicious", name: "New program set to run at startup".into(), path: p.to_string_lossy().into() });
                 }
-                if !found.is_empty() {
-                    let list: Vec<Value> = found.iter().map(|f| json!([f.kind, f.name, f.path])).collect();
+                let list = self.handle(found);
+                if !list.is_empty() {
                     self.alert(list, None);
                 }
             }
@@ -538,7 +627,7 @@ impl App {
             let now: HashSet<u32> = sys::pids().into_iter().collect();
             let new: Vec<(u32, PathBuf)> = now.difference(&known).filter_map(|&p| Some((p, sys::image(p)?))).collect();
             known = now;
-            if new.is_empty() || !self.setting("realtime") {
+            if new.is_empty() || !self.watching() {
                 continue;
             }
             // light signatures only: checking must not wait ~2 s (and ~1 GB) for ClamAV's body rules while the program
@@ -621,9 +710,10 @@ impl App {
                         engine::scan(files.into_iter(), &self.sigs(), None, &ignored, &AtomicBool::new(false), |_, _| {}, |f| found.push(f));
                     }
                 }
-                let list: Vec<Value> = found.iter().map(|f| json!([f.kind, f.name, f.path])).collect();
-                let threats = found.iter().filter(|f| f.kind == "threat").count();
-                self.alert(list, Some(format!("USB drive {} checked: {threats} threats, {} suspicious", root.display(), found.len() - threats)));
+                let list = self.handle(found);
+                let threats = list.iter().filter(|f| f[0] == "threat").count();
+                let summary = format!("USB drive {} checked: {threats} threats, {} suspicious", root.display(), list.len() - threats);
+                self.alert(list, Some(summary));
             }
         }
     }
@@ -775,7 +865,8 @@ fn main() -> wry::Result<()> {
     let scan = std::env::args().skip_while(|a| a != "--scan").nth(1);
     let Some(_instance) = only_instance((!minimized).then_some(scan.as_deref().unwrap_or(""))) else { return Ok(()) };
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
-    let mut settings = json!({"cloud": false, "realtime": true, "daily": true, "last_quick": 0, "usb": true, "weekly": false, "last_full": 0});
+    let mut settings = json!({"cloud": false, "realtime": true, "daily": true, "last_quick": 0, "usb": true, "weekly": false, "last_full": 0,
+        "suspicious": true, "game": true, "battery": false, "toasts": true, "sound": true, "on_threat": "ask", "keep_days": 0});
     if let Value::Object(saved) = read_json(&data_dir().join("settings.json")) {
         settings.as_object_mut().unwrap().extend(saved);
     }
@@ -783,7 +874,7 @@ fn main() -> wry::Result<()> {
         settings["autostart"] = json!(sys::get_autostart("Spinykit")); // from before the wish was saved
     }
     let app = Arc::new(App {
-        sigs: Mutex::new(None), loaded: Condvar::new(), busy: Mutex::new(()), stop: AtomicBool::new(false),
+        sigs: Mutex::new(None), loaded: Condvar::new(), busy: Mutex::new(()), stop: AtomicBool::new(false), paused: AtomicU64::new(0),
         settings: Mutex::new(settings), notes: Mutex::new(()), proxy: Mutex::new(event_loop.create_proxy()),
         open: Mutex::new(scan),
     });
@@ -839,6 +930,8 @@ fn main() -> wry::Result<()> {
             });
             let fresh = app.clone();
             std::thread::spawn(move || loop {
+                let days = fresh.settings.lock().unwrap()["keep_days"].as_u64().unwrap_or(0);
+                match store::clean_quarantine(&App::qdir(), days) { 0 => {} n => log_event(&format!("{n} quarantined files older than {days} days deleted")) }
                 // hours-old malware by hash, between the daily updates; skipped while a scan or update runs
                 if std::env::var_os("SPINY_NO_UPDATE").is_none() && let Ok(_busy) = fresh.busy.try_lock()
                     && update::update_fresh(&data_dir()) == Ok(true) {
