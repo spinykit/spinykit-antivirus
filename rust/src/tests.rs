@@ -2247,3 +2247,33 @@ fn features_from_dirs() {
         }
     }
 }
+
+#[test]
+fn wrapper_installers_are_flagged() {
+    // tables as in a real .msi: a string pool (length, uses), then CustomAction column by column
+    let msi = |acts: &[(u16, &str)], extra: &[(&str, &str)]| {
+        let (mut pool, mut text, mut cols) = (vec![0u8; 4], vec![], [vec![], vec![], vec![], vec![]]);
+        for (i, (kind, source)) in acts.iter().enumerate() {
+            pool.extend([source.len() as u8, 0, 1, 0]);
+            text.extend(source.as_bytes());
+            for (c, v) in cols.iter_mut().zip([i as u16 + 1, kind | 0x8000, i as u16 + 1, 0]) { c.extend(v.to_le_bytes()) }
+        }
+        let mut s = vec![("!_StringPool".to_string(), pool), ("!_StringData".into(), text), ("!CustomAction".into(), cols.concat())];
+        s.extend(extra.iter().map(|(n, b)| (n.to_string(), b.as_bytes().to_vec())));
+        crate::docs::check_msi(&s).join("; ")
+    };
+    let (script, files) = (("Binary.icEoFq3FXc7", "var a = 1;"), ("!File", "x"));
+    assert!(msi(&[(5, "icEoFq3FXc7"), (226, "RLVGQAFEG5")], &[script, files]).contains("random name"));
+    assert!(msi(&[(66, "InstBin")], &[]).contains("installs nothing"));
+    // three old-style rows are as long as two new-style ones
+    assert!(msi(&[(51, "A"), (51, "B"), (2, "InstBin")], &[]).contains("installs nothing"));
+    // a named script, a script that starts no program, a program next to real files, a signed wrapper
+    assert_eq!(msi(&[(5, "SetupHelper1"), (34, "INSTALLDIR")], &[("Binary.Setup.js", "var a = 1;"), files]), "");
+    assert_eq!(msi(&[(5, "icEoFq3FXc7"), (51, "ARPNOREPAIR")], &[script, files]), "");
+    assert_eq!(msi(&[(2, "helper.exe")], &[files]), "");
+    assert_eq!(msi(&[(2, "helper.exe")], &[("DigitalSignature", "x")]), "");
+    // what the hidden script does is judged like a .vbs
+    assert!(msi(&[(6, "Run")], &[("Binary.Run", "CreateObject(\"WScript.Shell\").Run \"powershell -WindowStyle Hidden -Command whoami\", 0"), files]).contains("Hidden PowerShell"));
+    // damaged tables
+    assert!(crate::docs::check_msi(&[("!CustomAction".into(), vec![255; 16]), ("!_StringPool".into(), vec![0, 0, 0, 0, 0, 0, 255])]).is_empty());
+}

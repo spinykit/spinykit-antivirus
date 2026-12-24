@@ -834,6 +834,56 @@ pub fn ole_streams(data: &[u8]) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// An .msi's custom actions: (what it does: the type's low 6 bits, its source).
+fn msi_actions(streams: &[(String, Vec<u8>)]) -> Vec<(u16, String)> {
+    let get = |n: &str| streams.iter().find(|s| s.0 == n).map_or(&[][..], |s| &s.1);
+    let (pool, text, table) = (get("!_StringPool"), get("!_StringData"), get("!CustomAction"));
+    let words: Vec<u16> = pool.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let refs = if words.get(1).is_some_and(|w| w & 0x8000 != 0) { 3 } else { 2 }; // bytes per string reference
+    let (mut strings, mut at, mut i) = (vec![&b""[..]], 0usize, 2);
+    while i + 1 < words.len() {
+        let mut len = words[i] as usize;
+        if len == 0 && words[i + 1] != 0 && i + 2 < words.len() { // over 64 KB: the high half is here, the low half in the next entry
+            len = (words[i + 1] as usize) << 16 | words[i + 2] as usize;
+            i += 2;
+        }
+        strings.push(text.get(at..at + len).unwrap_or(b""));
+        at += len;
+        i += 2;
+    }
+    // columns one after another: Action, Type, Source, Target and, in newer installers, a 4-byte ExtendedType
+    // (a length can fit both; every stored Type has its top bit set)
+    let typed = |rows: usize| (0..rows).all(|r| table[rows * refs + r * 2 + 1] & 0x80 != 0);
+    let Some(row) = [3 * refs + 2, 3 * refs + 6].into_iter().find(|w| table.len() % w == 0 && typed(table.len() / w)) else { return vec![] };
+    let rows = table.len() / row;
+    (0..rows).map(|r| {
+        let (t, s) = (rows * refs + r * 2, rows * (refs + 2) + r * refs);
+        let source = table[s..s + refs].iter().rev().fold(0, |n, &b| n << 8 | b as usize);
+        (u16::from_le_bytes([table[t], table[t + 1]]) & 63, strings.get(source).map_or(String::new(), |b| String::from_utf8_lossy(b).into_owned()))
+    }).collect()
+}
+
+/// Installers that are only a wrapper: none of the 759 custom actions in 71 clean installers does either.
+pub fn check_msi(streams: &[(String, Vec<u8>)]) -> Vec<String> {
+    let (acts, has) = (msi_actions(streams), |n: &str| streams.iter().any(|s| s.0 == n));
+    let mut out = vec![];
+    for (kind, source) in acts.iter().filter(|a| matches!(a.0, 5 | 6)) { // JScript and VBScript kept in the Binary table, with no extension
+        let Some((_, code)) = streams.iter().find(|s| s.0.strip_prefix("Binary.") == Some(source)) else { continue };
+        out.extend(crate::script::check(code));
+        out.extend(crate::script::tricks(code, if *kind == 5 { ".js" } else { ".vbs" }));
+        let any = |f: fn(&u8) -> bool| source.as_bytes().iter().any(f);
+        let random = source.len() >= 8 && source.bytes().all(|b| b.is_ascii_alphanumeric())
+            && any(u8::is_ascii_digit) && any(u8::is_ascii_lowercase) && any(u8::is_ascii_uppercase);
+        if random && acts.iter().any(|a| matches!(a.0, 2 | 18 | 34 | 50)) {
+            out.push("Suspicious installer: runs a script with a random name, then a program".into());
+        }
+    }
+    if acts.iter().any(|a| a.0 == 2) && !has("!File") && !has("DigitalSignature") {
+        out.push("Suspicious installer: installs nothing, only runs the program hidden in it".into());
+    }
+    out
+}
+
 pub const XLM_EXEC: &str = "Document: Excel 4.0 macro runs commands";
 
 /// Excel 4.0 macros in a BIFF8 Workbook stream: a BOUNDSHEET of type macro sheet, and FORMULA records calling
