@@ -51,3 +51,29 @@ rule ransomware_behaviour {
         pe.is_pe and any of ($shadow*, $bcd) and 2 of ($note*) and
         (pe.imports(/advapi32.dll/i, /^Crypt(Encrypt|GenKey|ImportKey)$/) or pe.imports("bcrypt.dll", "BCryptEncrypt"))
 }
+
+// a score below 70 shows as suspicious. A malware kit of Dec 2026; none of 10,000 normal programs has this section
+rule Malware_Kit_Olympc_Section {
+    meta: score = 60
+    condition:
+        pe.is_pe and for any s in pe.sections : (s.name == ".olympc")
+}
+
+rule Shellcode_Loader_Messages {
+    meta: score = 60
+    strings:
+        $a = "[+] Shellcode" ascii wide
+        $b = "[-] Shellcode" ascii wide
+        $c = "[+] Registry Run key" ascii wide
+    condition:
+        pe.is_pe and 2 of them
+}
+
+// drops a numbered DLL it decrypts from its own data and writes it into another process
+rule Numbered_DLL_Dropper {
+    meta: score = 60
+    strings:
+        $name = "p_%lu.dll" ascii wide
+    condition:
+        pe.is_pe and $name and pe.imports("bcrypt.dll", "BCryptDecrypt")
+}
