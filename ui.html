@@ -536,6 +536,11 @@
   const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
   let threats = 0, susp = 0, found = [];  // found: open findings of the current scan [{kind, name, path, row}]
 
+  // scans run while signatures update, with the ones already here; only the very first download has to come first
+  const waiting = () => $('upd').classList.contains('busy') && !pc.rules;
+  function scanButtons() {
+    for (const id of ['quick', 'full', 'custom']) $(id).disabled = document.body.className === 'scanning' || waiting();
+  }
   const openThreats = () => found.filter(f => f.kind === 'threat' && !f.done);
   // the headline for what is still open: again after each file the user quarantines or ignores
   function verdict() {
@@ -550,7 +555,7 @@
   function setState(state, head = TEXT[state][0], sub = TEXT[state][1]) {
     document.body.className = state;
     $('qall').hidden = !openThreats().length;
-    for (const id of ['quick', 'full', 'custom']) $(id).disabled = state === 'scanning';
+    scanButtons();
     const t = $('text');
     t.classList.add('out');
     clearTimeout(t._swap);  // a fast scan must not end on stale "scanning" text
@@ -634,6 +639,7 @@
     return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
   }
 
+  const showAge = info => $('updTag').textContent = $('upd').classList.contains('busy') ? 'updating…' : info.updated ? `updated ${ago(info.updated)}` : 'never updated';
   function showInfo(info) {
     if (!info.welcomed && $('tour').hidden && !showInfo.toured) { showInfo.toured = true; setTimeout(tour, 600); }
     if (info.version) $('ver').textContent = $('aVer').textContent = info.version;
@@ -643,7 +649,7 @@
     countTo($('sigs'), info.hashes + (info.clam || 0));  // known-malware hashes + ClamAV hash/section signatures
     const rules = info.rules + (info.deep || 0);  // YARA Forge + converted ClamAV body rules (manual scans)
     $('rules').textContent = rules ? `+ ${rules.toLocaleString()} rules` : 'no YARA rules yet';
-    $('updTag').textContent = info.updated ? `updated ${ago(info.updated)}` : 'never updated';
+    showAge(info);
     $('qCount').textContent = info.quarantined;
     for (const k of SWITCHES) $(k).checked = info[k];
     for (const k of PICKS) for (const i of document.getElementsByName(k)) i.checked = i.value === String(info[k] ?? '');
@@ -694,7 +700,7 @@
   // Quiet, Balanced, Maximum: [threads, deep rule sets]
   const modes = () => { const n = pc.cpu_threads, all = pc.ram_steps.length - 1; return [[Math.ceil(n / 4), all >> 1], [Math.ceil(n / 2), all], [n, all]]; };
 
-  let pc;
+  let pc = {};
   function fillLimits() {
     const info = pc;
     cells('cpu', info.cpu_threads, info.scan_threads, n => 30 + 70 * n / info.cpu_threads);
@@ -801,13 +807,13 @@
     quarantined(n) { $('qCount').textContent = n; },
     updated(info, error) {
       $('upd').classList.remove('busy');
-      for (const id of ['quick', 'full', 'custom']) $(id).disabled = document.body.className === 'scanning';
+      const first = !pc.rules;
       showInfo(info);
+      scanButtons();
       updateFailed = !!error;
       if (error) log('bad', '[fail]', error);
       else log('ok', '[ ok ]', `Signatures updated · ${(info.hashes + (info.clam || 0)).toLocaleString()} signatures · ${(info.rules + (info.deep || 0)).toLocaleString()} rules (${info.release})`);
-      if (quickNext && !$('quick').disabled) $('quick').click();
-      quickNext = false;
+      if (first) firstRules();
     },
     newVersion(tag) {
       for (const x of document.querySelectorAll('.toast.stay')) x._close();
@@ -837,22 +843,35 @@
     },
   };
 
-  let updateFailed = false, updateTried = 0, quickNext = false;  // quickNext: a quick scan was asked for during an update
+  let updateFailed = false, updateTried = 0, quickNext = false;  // quickNext: a quick scan was asked for during the first download
   function update() {
     if ($('upd').classList.contains('busy')) return;
     $('upd').classList.add('busy');
-    for (const id of ['quick', 'full', 'custom']) $(id).disabled = true; // a scan waits for the update anyway
     $('updTag').textContent = 'updating…';
-    log('m', '$', 'Downloading the latest signatures. Scans can start when this ends.');
+    log('m', '$', 'Downloading the latest signatures.');
+    if (waiting()) {
+      setState('idle', 'Getting the <em>signatures</em>…', 'Puff downloads the malware signatures first, so a scan knows what to look for. On a slow connection this takes a few minutes. Scans can start right after.');
+      const look = setInterval(async () => {
+        if (!waiting()) return clearInterval(look);
+        if (await api().rules_ready() && waiting()) { showInfo(await api().info()); firstRules(); }
+      }, 3000);
+    }
     updateTried = Date.now();
     api().update(updateFailed);
+  }
+
+  // the first download ended, or already brought the rules
+  function firstRules() {
+    if (document.body.className === 'idle') setState('idle');
+    if (quickNext && !$('quick').disabled) $('quick').click();
+    quickNext = false;
   }
 
   // The app often stays open for days (started with Windows): every 10 minutes, is an update or a scheduled scan due?
   async function tick() {
     if ($('full').disabled) return;
     const info = await api().info();
-    if (info.updated) $('updTag').textContent = `updated ${ago(info.updated)}`;
+    showAge(info);
     if (info.stale && Date.now() - updateTried > 3600000) return update();
     const what = dueScan(info);
     if (what) auto(what);
@@ -910,7 +929,7 @@
       t.hidden = true; document.querySelector('aside').inert = document.querySelector('main').inert = false; document.querySelectorAll('.tour-hl').forEach(e => e.classList.remove('tour-hl'));
       api().set_option('welcomed', true);
       document.querySelector('[data-view="scanView"]').click();
-      if (scan && $('upd').classList.contains('busy')) { quickNext = true; log('m', '$', 'The quick scan starts when the update ends.'); }
+      if (scan && waiting()) { quickNext = true; log('m', '$', 'The quick scan starts when the signatures are here.'); }
       else if (scan) $('quick').click();
     };
     $('tNext').onclick = () => i === TOUR.length - 1 ? end(true) : (i++, show());

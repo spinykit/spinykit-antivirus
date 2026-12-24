@@ -65,7 +65,8 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
 struct App {
     sigs: Mutex<Option<Arc<Sigs>>>,
     loaded: Condvar,
-    busy: Mutex<()>, // one scan or update at a time
+    busy: Mutex<()>, // one scan at a time
+    updating: Mutex<()>, // one signature update at a time; scans go on meanwhile
     stop: AtomicBool,
     paused: AtomicU64, // real-time protection is off until this time (epoch seconds); not saved, a restart ends it
     settings: Mutex<Value>,
@@ -78,6 +79,22 @@ impl App {
     fn sigs(&self) -> Arc<Sigs> {
         let guard = self.loaded.wait_while(self.sigs.lock().unwrap(), |s| s.is_none()).unwrap();
         guard.clone().unwrap()
+    }
+
+    /// The signatures on disk, never a mix of old and new: an update may be swapping the files right now. None if that
+    /// goes on (a PC that compiles its own rules does so for minutes).
+    fn load_whole(&self, deep: bool) -> Option<Sigs> {
+        let quiet = || !matches!(self.updating.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+        for _ in 0..5 {
+            let (idle, before) = (quiet(), read_json(&data_dir().join("version.json")));
+            let sigs = update::load_sigs(&data_dir(), deep);
+            if idle && quiet() || whole(&data_dir(), &sigs, &before) {
+                return Some(sigs);
+            }
+            drop(sigs); // up to ~1 GB
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        None
     }
 
     fn send(&self, e: UserEvent) {
@@ -272,6 +289,13 @@ impl App {
                 std::thread::spawn(move || app.update(retry));
                 Value::Null
             }
+            // the first download brings the rules long before its last part: scans can start then
+            "rules_ready" => {
+                if self.sigs().rules.is_none() && data_dir().join("rules.yrx").exists() && let Some(s) = self.load_whole(false) && s.rules.is_some() {
+                    *self.sigs.lock().unwrap() = Some(Arc::new(s));
+                }
+                json!(self.sigs().rules.is_some())
+            }
             "quarantine" => result(store::quarantine(&arg(0), &arg(1), &Self::qdir())
                 .map(|_| json!({"ok": true, "count": store::list_quarantine(&Self::qdir()).len()}))),
             "ignore" => result(std::fs::read(arg(0).split(" > ").next().unwrap_or(""))
@@ -336,7 +360,7 @@ impl App {
 
     /// `retry`: the last try failed too, so another failure makes no pop-up.
     fn update(&self, retry: bool) {
-        let _busy = self.busy.lock().unwrap();
+        let _updating = self.updating.lock().unwrap();
         self.sigs(); // wait for the first load
         // in a child process: the update peaks near 2 GB, and that heap would otherwise stay with the background app
         let error = match child_update() {
@@ -370,8 +394,11 @@ impl App {
         let _busy = self.busy.lock().unwrap();
         // manual scans add ClamAV's body/logical rules; they are dropped again when the scan ends
         let sigs = if update::has_body_rules(&data_dir()) {
-            self.js("progress", &[json!(0), json!("Loading ClamAV body signatures…")]);
-            Arc::new(update::load_sigs(&data_dir(), true))
+            self.js("progress", &[json!(0), json!("Loading the detection rules…")]);
+            self.load_whole(true).map(Arc::new).unwrap_or_else(|| {
+                self.js("finding", &[json!("info"), json!("Signatures are being updated"), json!("this scan goes on without the deep rules")]);
+                self.sigs()
+            })
         } else {
             self.sigs()
         };
@@ -812,6 +839,34 @@ fn dropper_roots() -> Vec<PathBuf> {
     vars.iter().filter_map(std::env::var_os).map(PathBuf::from).collect()
 }
 
+/// `sigs` were loaded from one finished set of files: each is as version.json (`before`: as it was before loading) says.
+fn whole(dir: &std::path::Path, sigs: &Sigs, before: &Value) -> bool {
+    let known = |n: String| !n.ends_with(".yrx") || before["files"].get(&n).is_some();
+    sigs.changed.is_empty() && read_json(&dir.join("version.json")) == *before
+        && std::fs::read_dir(dir).into_iter().flatten().flatten().all(|e| known(e.file_name().to_string_lossy().into_owned()))
+}
+
+#[test]
+fn half_swapped_signatures_are_not_used() {
+    let d = std::env::temp_dir().join(format!("spinykit-whole-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let meta = d.join("version.json");
+    update::save_body_rules(&d, "rule clam_1 { meta: clam = \"A\" strings: $s0 = \"needle\" condition: true and ($s0) }\n").unwrap();
+    write_json(&meta, &json!({"rules": "1", "files": update::sig_file_hashes(&d)})).unwrap();
+    let before = read_json(&meta);
+    let ok = || whole(&d, &update::load_sigs(&d, true), &before);
+    let finished = ok();
+    std::fs::write(d.join("body-1.yrx"), "new part").unwrap(); // the first ClamAV download, not recorded yet
+    let added = ok();
+    std::fs::remove_file(d.join("body-1.yrx")).unwrap();
+    std::fs::write(d.join("text.yrx"), "new").unwrap(); // swapped, version.json still the old one
+    let swapped = ok();
+    write_json(&meta, &json!({"rules": "2", "files": update::sig_file_hashes(&d)})).unwrap(); // finished while loading
+    let moved_on = ok();
+    std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!([finished, added, swapped, moved_on], [true, false, false, false]);
+}
+
 fn sig_findings(sigs: &Sigs) -> Vec<engine::Finding> {
     sigs.changed.iter().map(|n| engine::Finding {
         kind: "suspicious", name: "Spinykit signature files were changed".into(),
@@ -936,7 +991,7 @@ fn main() -> wry::Result<()> {
         settings["autostart"] = json!(sys::get_autostart("Spinykit")); // from before the wish was saved
     }
     let app = Arc::new(App {
-        sigs: Mutex::new(None), loaded: Condvar::new(), busy: Mutex::new(()), stop: AtomicBool::new(false), paused: AtomicU64::new(0),
+        sigs: Mutex::new(None), loaded: Condvar::new(), busy: Mutex::new(()), updating: Mutex::new(()), stop: AtomicBool::new(false), paused: AtomicU64::new(0),
         settings: Mutex::new(settings), notes: Mutex::new(()), proxy: Mutex::new(event_loop.create_proxy()),
         open: Mutex::new(scan),
     });
@@ -995,7 +1050,7 @@ fn main() -> wry::Result<()> {
                 let days = fresh.settings.lock().unwrap()["keep_days"].as_u64().unwrap_or(0);
                 match store::clean_quarantine(&App::qdir(), days) { 0 => {} n => log_event(&format!("{n} quarantined files older than {days} days deleted")) }
                 // hours-old malware by hash, between the daily updates; skipped while a scan or update runs
-                if std::env::var_os("SPINY_NO_UPDATE").is_none() && let Ok(_busy) = fresh.busy.try_lock()
+                if std::env::var_os("SPINY_NO_UPDATE").is_none() && let Ok(_busy) = fresh.busy.try_lock() && let Ok(_updating) = fresh.updating.try_lock()
                     && update::update_fresh(&data_dir()) == Ok(true) {
                     *fresh.sigs.lock().unwrap() = Some(Arc::new(update::load_sigs(&data_dir(), false)));
                 }

@@ -484,7 +484,9 @@ pub fn load_sigs(dir: &Path, deep: bool) -> Sigs {
     let folder = dir.join(meta["clam_dir"].as_str().unwrap_or("-"));
     for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = old.file_name().to_string_lossy().to_string();
-        if n.starts_with("clam-") && old.path() != folder {
+        // a fresh one may be the index an update running now has not recorded yet
+        let done = old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 3600));
+        if n.starts_with("clam-") && old.path() != folder && done {
             let _ = std::fs::remove_dir_all(old.path()); // leftovers from earlier updates; may fail while mapped
         }
     }
