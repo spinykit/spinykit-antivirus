@@ -285,9 +285,9 @@ pub fn update_signatures(dir: &Path) -> Result<Value, String> {
         save("extended.yrx", &seal(ext)?)?;
     }
     // "c2": the converter's version, bump it when clamyara converts more, so the body rules get rebuilt
-    let clam_ver = cvd_version(&dir.join(r"clamav\main.cvd")).and_then(|m| Ok(format!("{m}-{}|c12", cvd_version(&dir.join(r"clamav\daily.cvd"))?)));
+    let clam_ver = cvd_version(&dir.join(r"clamav\main.cvd")).and_then(|m| Ok(format!("{m}-{}|c13", cvd_version(&dir.join(r"clamav\daily.cvd"))?)));
     let old_meta = read_json(&dir.join("version.json"));
-    let clam = if clam_ver.as_ref().ok().is_some_and(|v| old_meta["clam_body_ver"] == v.as_str()) && has_body_rules(dir) {
+    let clam = if clam_ver.as_ref().ok().is_some_and(|v| old_meta["clam_body_ver"] == v.as_str()) && body_parts(dir).0 > 0 {
         Err(io::Error::other("unchanged")) // same ClamAV databases as last time: keep the compiled parts
     } else {
         crate::clamyara::convert(&dir.join("clamav")).and_then(|(src, ok, total)| {
@@ -390,9 +390,14 @@ pub fn save_body_rules(dir: &Path, src: &str) -> Result<(), String> {
         let (rules, _) = compile_rules(&format!("{imports}{}", set.iter().map(|l| format!("{l}\n")).collect::<String>()));
         std::fs::write(dir.join(file), seal(&rules)?).map_err(|x| x.to_string())?;
     }
-    let parts = lines.chunks(70_000).count();
-    for (i, part) in lines.chunks(70_000).enumerate() {
-        let text: String = part.iter().map(|l| format!("{l}\n")).collect();
+    // rules that only match Windows programs go to parts of their own (nearly 9 of 10); the tag on a part's first rule
+    // tells engine::programs_only to skip it for everything else. The others come first: a low RAM choice keeps them
+    let (programs, rest): (Vec<&str>, Vec<&str>) = lines.into_iter()
+        .partition(|l| l.rsplit_once(" condition: ").is_some_and(|(_, c)| c.starts_with("uint16(0) == 0x5A4D and ")));
+    let chunks: Vec<(&[&str], &str)> = rest.chunks(70_000).map(|c| (c, " {")).chain(programs.chunks(70_000).map(|c| (c, " : mz {"))).collect();
+    let parts = chunks.len();
+    for (i, (part, open)) in chunks.into_iter().enumerate() {
+        let text: String = part.iter().enumerate().map(|(k, l)| if k == 0 { l.replacen(" {", open, 1) } else { l.to_string() } + "\n").collect();
         let (rules, _) = compile_rules(&format!("{imports}{text}"));
         std::fs::write(dir.join(format!("body-{i}.yrx.tmp")), seal(&rules)?).map_err(|x| x.to_string())?;
     }
@@ -499,6 +504,22 @@ fn fresh_list_keeps_only_hashes_and_refuses_short_lists() {
     assert!(list.starts_with(&format!("{:064x}\n", 0)));
     assert!(fresh_list("<html>rate limited</html>").is_none());
     assert!(fresh_list(&csv[..csv.len() / 2]).is_none());
+}
+
+#[test]
+fn program_rules_run_on_programs_only() {
+    let d = std::env::temp_dir().join(format!("spinykit-split-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    save_body_rules(&d, "rule clam_1 { meta: clam = \"Any\" strings: $s0 = \"needle\" condition: true and ($s0) }\n\
+        rule clam_2 { meta: clam = \"Exe\" strings: $s0 = \"needle\" condition: uint16(0) == 0x5A4D and ($s0) }\n").unwrap();
+    let sigs = load_sigs(&d, true);
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(sigs.deep.len(), 2);
+    assert_eq!(sigs.deep[0].iter().next().unwrap().tags().len(), 0, "rules for every file come first");
+    let mut s = crate::engine::Scanners::new(&sigs);
+    let mut names = |data: &[u8]| { let mut v: Vec<_> = crate::engine::engine_hits(data, ".exe", &sigs, &mut s).into_iter().filter(|h| h.starts_with("ClamAV")).collect(); v.sort(); v };
+    assert_eq!(names(b"MZ a needle"), ["ClamAV: Any", "ClamAV: Exe"]);
+    assert_eq!(names(b"no needle"), ["ClamAV: Any"]);
 }
 
 #[test]

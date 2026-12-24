@@ -314,19 +314,29 @@ fn shown_name(m: &yara_x::Rule) -> String {
     format!("{}YARA: {}", if weak { "Suspicious " } else { "" }, m.identifier())
 }
 
-/// One YARA-X scanner per rule set (core, and ClamAV body rules during manual scans). One per thread.
-pub struct Scanners<'r>(Vec<yara_x::Scanner<'r>>, Option<yara_x::Scanner<'r>>, Option<yara_x::Scanner<'r>>);
+/// A set whose rules all start with "is a Windows program" (update::save_body_rules marks it): on any other data
+/// none of them can match, so it is skipped. Most ClamAV rules are such, and small scripts took 8x longer with them.
+fn programs_only(rules: &yara_x::Rules) -> bool {
+    rules.iter().next().is_some_and(|r| r.tags().any(|t| t.identifier() == "mz"))
+}
+
+/// One YARA-X scanner per rule set (core, and ClamAV body rules during manual scans; true: only for programs).
+/// One per thread.
+pub struct Scanners<'r>(Vec<(yara_x::Scanner<'r>, bool)>, Option<yara_x::Scanner<'r>>, Option<yara_x::Scanner<'r>>);
 
 impl<'r> Scanners<'r> {
     pub fn new(sigs: &'r Sigs) -> Self {
-        Scanners(sigs.rules.iter().chain(&sigs.deep).chain([behaviour_rules()]).map(yara_scanner).collect(), sigs.norm.as_ref().map(yara_scanner), sigs.member.as_ref().map(yara_scanner))
+        Scanners(sigs.rules.iter().chain(&sigs.deep).chain([behaviour_rules()]).map(|r| (yara_scanner(r), programs_only(r))).collect(), sigs.norm.as_ref().map(yara_scanner), sigs.member.as_ref().map(yara_scanner))
     }
 }
 
 fn yara_names(scanner: &mut Scanners, data: &[u8]) -> Vec<String> {
     let mut out = vec![];
     let n = scanner.0.len();
-    for (i, s) in scanner.0.iter_mut().enumerate() {
+    for (i, (s, programs)) in scanner.0.iter_mut().enumerate() {
+        if *programs && !data.starts_with(b"MZ") {
+            continue;
+        }
         let set = if i == 0 { "yara: rules" } else if i + 1 == n { "yara: behaviour" } else { "yara: clam body" };
         if let Ok(r) = timed(set, || s.scan(data)) {  // timeout or error: not a detection
             out.extend(r.matching_rules().map(|m| shown_name(&m)));
@@ -1536,7 +1546,7 @@ pub fn scan_memory(programs: &BTreeMap<PathBuf, Vec<u32>>, sigs: &Sigs, stop: &A
             s.spawn(|| {
                 sys::yield_to_user();
                 let mut core = sigs.rules.as_ref().map(yara_scanner);
-                let mut deep: Vec<_> = sigs.deep.iter().map(yara_scanner).collect();
+                let mut deep: Vec<_> = sigs.deep.iter().map(|r| (yara_scanner(r), programs_only(r))).collect();
                 loop {
                     let i = next.fetch_add(1, Relaxed);
                     let Some(&(path, pid, signed, jit)) = targets.get(i) else { break };
@@ -1544,7 +1554,7 @@ pub fn scan_memory(programs: &BTreeMap<PathBuf, Vec<u32>>, sigs: &Sigs, stop: &A
                     // signed programs: only the suspicious regions, so all ~200 processes take seconds, not minutes
                     let budget = if signed { 64 << 20 } else { 512 << 20 };
                     sys::read_memory(pid, budget, signed, |region, suspicious| {
-                        for s in core.iter_mut().chain(deep.iter_mut().filter(|_| suspicious)) {
+                        for s in core.iter_mut().chain(deep.iter_mut().filter(|d| suspicious && (!d.1 || region.starts_with(b"MZ"))).map(|d| &mut d.0)) {
                             if let Ok(r) = s.scan(region) {
                                 names.extend(r.matching_rules().map(|m| shown_name(&m)));
                             }
