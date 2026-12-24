@@ -719,7 +719,9 @@ fn check_mode() {
 /// `spinykit.exe --update` prints the update's error (nothing on success). None if the child couldn't run.
 fn child_update() -> Option<String> {
     use std::os::windows::process::CommandExt;
-    let out = std::process::Command::new(std::env::current_exe().ok()?).arg("--update").creation_flags(0x0800_0000)
+    let out = std::process::Command::new(std::env::current_exe().ok()?).arg("--update").creation_flags(0x0800_4000)
+        // no window, below-normal priority; compiling rules would otherwise take every core
+        .env("RAYON_NUM_THREADS", engine::workers().to_string())
         .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() { Some(text) } else { Some(if text.is_empty() { format!("update stopped ({})", out.status) } else { text }) }

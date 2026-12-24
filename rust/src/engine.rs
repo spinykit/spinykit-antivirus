@@ -1196,7 +1196,7 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     if entry.sha256.is_empty() || entry.ver != sigs.ver {
         let (mut a, mut b, mut c) = (Sha256::new(), Sha1::new(), Md5::new());
         let mut f = File::open(path)?;
-        // mapped, not copied: pages stay in the OS file cache instead of 8 threads' private memory.
+        // mapped, not copied: pages stay in the OS file cache instead of each thread's private memory.
         // Windows refuses to truncate a file while it is mapped, so the view can't vanish under us.
         let map = if meta.len() > 0 && meta.len() <= MAX_BYTES { Some(view(&f, sys::can_vanish(path))?) } else { None };
         let data: &[u8] = map.as_deref().unwrap_or(&[]);
@@ -1395,12 +1395,13 @@ pub fn walk(roots: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> + Send {
     })
 }
 
-/// Threads a scan checks files on, each with its own Scanners.
+/// Threads a scan checks files on, each with its own Scanners: about a quarter of the processor, so a scan can run
+/// while the user works.
 pub fn workers() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get()).min(8)
+    std::thread::available_parallelism().map_or(2, |n| n.get()).div_ceil(4).clamp(2, 4)
 }
 
-/// Checks `paths` on all cores and calls `on_find` for each finding and `on_file(path, sha1 for programs)`.
+/// Checks `paths` on `workers()` threads and calls `on_find` for each finding and `on_file(path, sha1 for programs)`.
 /// Only a few hundred paths are in flight at once, whatever the number of files.
 pub fn scan(paths: impl Iterator<Item = PathBuf> + Send, sigs: &Sigs, cache: Option<&Cache>, ignored: &HashSet<String>,
             stop: &AtomicBool, mut on_file: impl FnMut(&Path, Option<&str>), mut on_find: impl FnMut(Finding)) {
@@ -1419,6 +1420,7 @@ pub fn scan(paths: impl Iterator<Item = PathBuf> + Send, sigs: &Sigs, cache: Opt
         for _ in 0..workers {
             let (rx, tx, downloads) = (path_rx.clone(), res_tx.clone(), &downloads);
             s.spawn(move || {
+                sys::yield_to_user();
                 let mut scanner = Scanners::new(sigs);
                 for p in rx {
                     if stop.load(Relaxed) {
@@ -1524,8 +1526,9 @@ pub fn scan_memory(programs: &BTreeMap<PathBuf, Vec<u32>>, sigs: &Sigs, stop: &A
     let next = std::sync::atomic::AtomicUsize::new(0);
     let found = std::sync::Mutex::new(found);
     std::thread::scope(|s| {
-        for _ in 0..4 {
+        for _ in 0..workers() {
             s.spawn(|| {
+                sys::yield_to_user();
                 let mut core = sigs.rules.as_ref().map(yara_scanner);
                 let mut deep: Vec<_> = sigs.deep.iter().map(yara_scanner).collect();
                 loop {
