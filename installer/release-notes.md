@@ -1,9 +1,37 @@
-## ⬇️ Download
+## Download
 
-**[SpinykitSetup.exe](https://github.com/spinykit/spinykit-antivirus/releases/latest/download/SpinykitSetup.exe)** for Windows 10 and 11.
+**[SpinykitSetup.exe](https://github.com/spinykit/spinykit-antivirus/releases/latest/download/SpinykitSetup.exe)** for Windows 10 and 11 (64-bit).
 
 1. Download and open `SpinykitSetup.exe`.
-2. If Windows says "Windows protected your PC", click **More info → Run anyway**. The app is not code-signed yet.
-3. Click **Install**. No admin password needed. Spinykit opens and keeps your PC protected from the tray.
+2. Windows will probably say "Windows protected your PC", because the installer is not code-signed yet. Click **More info → Run anyway**.
+3. Click **Install**. No admin password needed.
 
-Signatures update by themselves every day. You don't need anything else.
+**Already have 0.5.0?** Install this version over it. Your settings and quarantine stay. Don't uninstall 0.5.0 first: its uninstaller deletes quarantined files without asking.
+
+## Good to know
+
+- Spinykit runs next to Microsoft Defender and does not replace it. Leave Defender on.
+- This is a beta. It checks files right after they are written, so it cannot stop every threat before it runs.
+- ClamAV's signatures are not part of the automatic updates yet. You get malware hashes, YARA Forge rules, URLhaus addresses and Spinykit's own checks.
+- It needs Microsoft Edge WebView2, which Windows 11 and most Windows 10 PCs already have.
+
+## New since 0.5.0
+
+**Detection**
+- A small trained model that judges Windows programs no signature knows yet
+- More checks for script droppers (VBScript, JavaScript, batch, PowerShell), Office documents, shortcuts and phishing PDFs
+- Looks inside cabinet files and .msi installers, and restores UPX-packed programs more completely
+- A list of the newest malware hashes, checked for every hour
+- Fewer false alarms in developer folders and on signed Windows components
+
+**App**
+- Right-click a file or folder and choose **Scan with Spinykit**
+- New settings page: scan speed and memory, scan times, game mode, pause protection, automatic quarantine, more watched folders, folders to skip
+- Scans use half the processor by default and give way to your other programs
+- Repeat scans skip files that did not change
+- An Ignore button for findings that are not files
+
+**Safety**
+- Signature updates are signed, and Spinykit refuses any that are changed or not ours
+- Uninstalling asks before it deletes quarantined files
+- New installs start with Windows, so protection is still on after a restart. You can untick it during setup. If you upgrade, your own choice stays: see **Settings → Schedule → Start with Windows**.

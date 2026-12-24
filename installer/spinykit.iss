@@ -1,7 +1,8 @@
 ; Per-user installer (no admin prompt): Start menu entry, optional desktop icon, uninstaller.
-; Built by .github/workflows/release.yml; locally: ISCC installer\spinykit.iss /DVersion=0.5.0
-#ifndef Version
-  #define Version "0.5.0"
+; Built by .github/workflows/release.yml; tested by installer/test.ps1.
+#define Version ReadIni(SourcePath + "..\rust\Cargo.toml", "package", "version", "")
+#if Version == ""
+  #error No version found in rust\Cargo.toml
 #endif
 
 [Setup]
@@ -24,6 +25,8 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=force
+; an upgrade starts from the tasks' own defaults, so "checkedonce" leaves the user's start-with-Windows choice alone
+UsePreviousTasks=no
 
 [Files]
 Source: "..\rust\target\release\spinykit.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -32,6 +35,7 @@ Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop icon"; Flags: unchecked
+Name: "autostart"; Description: "Start with Windows, so protection stays on after a restart"; Flags: checkedonce
 
 [Icons]
 Name: "{group}\Spinykit Antivirus"; Filename: "{app}\spinykit.exe"; IconFilename: "{app}\icon.ico"; AppUserModelID: "Spinykit.Antivirus"
@@ -51,6 +55,10 @@ Type: files; Name: "{userdesktop}\!spinykit-guard.docx"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Spinykit"; Flags: uninsdeletevalue
+; the same command the app writes (sys.rs, set_autostart_in)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Spinykit"; ValueData: """{app}\spinykit.exe"" --minimized"; Tasks: autostart
+; the app's name and icon for notifications, written by the app itself
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Spinykit.Antivirus"; Flags: dontcreatekey uninsdeletekey
 ; right-click a file or folder in Explorer
 Root: HKCU; Subkey: "Software\Classes\*\shell\Spinykit"; ValueType: string; ValueData: "Scan with Spinykit"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\*\shell\Spinykit"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\icon.ico"

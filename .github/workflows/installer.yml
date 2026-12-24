@@ -1,0 +1,34 @@
+# Builds the installer and really installs, upgrades and uninstalls it on the runner (installer/test.ps1).
+# Uses a throwaway signing key, so what it builds is never uploaded; release.yml needs the real key.
+name: installer
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - name: Throwaway signing key
+        shell: bash
+        run: |
+          openssl ecparam -name prime256v1 -genkey -noout | openssl ec -pubout > rust/src/bundle.pub.pem
+          grep -q "BEGIN PUBLIC KEY" rust/src/bundle.pub.pem
+      - run: cargo build --release
+        working-directory: rust
+      - name: Installer
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\spinykit.iss'
+      - name: Install, upgrade, uninstall
+        shell: pwsh
+        run: installer\test.ps1
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: setup-logs, path: "${{ runner.temp }}/setup-*.log" }
