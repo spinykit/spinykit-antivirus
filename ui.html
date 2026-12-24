@@ -176,7 +176,7 @@
   .toggle input { display: none; }
   /* processor and memory: one block per thread / rule set, with an invisible slider on top (drag, click, arrow keys) */
   .limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 1px; background: var(--border); }
-  .limit { background: var(--card); padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 12px; --on: var(--primary); }
+  .limit { background: var(--card); min-width: 0; padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 12px; --on: var(--primary); }
   .limit.full { --on: var(--mint); }
   .limit header { display: flex; justify-content: space-between; align-items: center; } .limit header b { font-weight: 600; }
   .limit .pill { color: var(--on); background: color-mix(in oklab, var(--on) 14%, transparent); }
@@ -186,16 +186,55 @@
   .cells { position: relative; display: flex; align-items: flex-end; gap: 4px; height: 68px; overflow: hidden; border-radius: 6px; }
   .cells i { flex: 1; min-width: 0; height: 100%; border-radius: 6px; background: var(--border); transition: background .2s; }
   .cells i.on { background: var(--on); }
-  .toggle select { flex: none; height: 36px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--card2); color: var(--foreground); font: 600 13px var(--body); cursor: pointer; }
-  .toggle select:focus-visible, .seg button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-  .toggle .acts2 { flex: none; display: flex; gap: 8px; } .toggle .acts2 .btn { height: 34px; font-size: 13px; }
-  .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
-  .seg button { display: grid; align-content: start; text-align: left; padding: 10px 14px; border-radius: 11px; border: 1px solid var(--border); background: var(--card2); transition: background .2s, border-color .2s; }
-  .seg button:hover { border-color: rgb(232 178 104 / .4); }
-  .seg button[aria-pressed=true] { background: var(--accent); border-color: var(--primary); }
-  .seg b { display: block; font-weight: 600; } .seg small { color: var(--muted-fg); font-size: 12.5px; }
+  .tabs { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--card); border: 1px solid var(--border); align-self: flex-start; }
+  .tabs button { height: 32px; padding: 0 16px; border-radius: 8px; font-weight: 600; font-size: 13.5px; color: var(--muted-fg); transition: background .2s, color .2s; }
+  .tabs button:hover { color: var(--foreground); } .tabs button[aria-selected=true] { background: var(--accent); color: var(--primary); }
+  #sView h3 { font: 600 14.5px/1.4 var(--body); } #sView .box small, .tile small, .modes small { display: block; color: var(--muted-fg); font-size: 12.5px; line-height: 1.45; }
+  .pane { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; } #p-speed .group { overflow: hidden; } .box { border-radius: 14px; background: var(--card); border: 1px solid var(--border); padding: 16px 20px; }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .sw { display: flex; align-items: center; gap: 16px; cursor: pointer; } .sw div { flex: 1; }
+  .sw input, .tile input, .picks input, .days input, .line input { position: absolute; opacity: 0; pointer-events: none; }
+  input:checked + .switch { background: var(--accent); border-color: rgb(232 178 104 / .5); } input:checked + .switch::after { transform: translateX(16px); background: var(--primary); }
+  #sView :is(label, .cells):has(:focus-visible), #sView button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .acts2 { display: flex; gap: 8px; margin-top: 12px; } .acts2 .btn, .box header .btn { height: 32px; padding: 0 12px; font-size: 13px; border-radius: 8px; }
+  /* Puff shows the state: awake, resting while paused, grey when off */
+  .guard { display: flex; align-items: center; gap: 24px; } .guard img { width: 132px; flex: none; transition: transform .4s var(--spring), filter .3s, opacity .3s; }
+  .guard .say { flex: 1; } .guard h2 { font: 600 24px/1.2 var(--display); letter-spacing: -.02em; } .guard p { color: var(--muted-fg); font-size: 13px; margin-top: 4px; }
+  .guard .sw { align-self: flex-start; }
+  .guard.paused img { transform: scale(.86); filter: saturate(.55); opacity: .8; } .guard.off img { transform: scale(.76); filter: grayscale(1); opacity: .5; }
+  .left { height: 4px; border-radius: 4px; background: var(--border); margin-top: 12px; overflow: hidden; } .left i { display: block; height: 100%; background: var(--primary); transform-origin: left; transition: transform .4s; }
+  .picks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+  .picks label { display: grid; grid-template-columns: 104px 1fr; column-gap: 16px; align-content: center; padding: 16px; border-radius: 12px; background: var(--card2); border: 1px solid var(--border); cursor: pointer; transition: background .2s, border-color .2s; }
+  .picks svg { grid-row: 1 / 3; width: 104px; color: var(--muted-fg); } .picks b { align-self: end; font-weight: 600; }
+  .picks label:hover, .tile:hover, .modes button:hover, .line label:hover { border-color: rgb(232 178 104 / .4); }
+  .picks label:has(:checked), .modes button[aria-pressed=true], .line label:has(:checked) { background: var(--accent); border-color: var(--primary); }
+  .picks label:has(:checked) .hot { color: var(--primary); stroke: var(--primary); }
+  #sView .note { color: var(--muted-fg); font-size: 12.5px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; } .tiles.two2 { grid-template-columns: 1fr 1fr; }
+  .tile { display: grid; grid-template-columns: 1fr auto; align-content: start; row-gap: 4px; padding: 16px; border-radius: 14px; background: var(--card); border: 1px solid var(--border); cursor: pointer; transition: border-color .2s; }
+  .tile svg { width: 24px; height: 24px; margin-bottom: 8px; color: var(--muted-fg); transition: color .2s; } .tile:has(:checked) svg { color: var(--primary); }
+  .tile b, .tile small { grid-column: 1 / 3; } .tile b { font-weight: 600; }
+  .dirs header { display: grid; grid-template-columns: 20px 1fr auto; gap: 12px; align-items: start; } .dirs header svg { margin-top: 1px; width: 20px; height: 20px; color: var(--muted-fg); } .dirs.good header svg { color: var(--mint); }
+  .dirs > div { margin: 12px 0 0 32px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; } .dirs > div:empty::before { content: attr(data-empty); color: var(--muted-fg); font-size: 12.5px; }
+  .dir { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px 0 12px; border-radius: 8px; background: var(--card2); border: 1px solid var(--border); font: 12px var(--mono); }
+  .dir span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .dir button { width: 24px; height: 24px; border-radius: 6px; color: var(--muted-fg); font-size: 16px; line-height: 1; } .dir button:hover { background: var(--muted); color: var(--foreground); }
+  /* the more Puff puffs up, the harder a scan works */
+  .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .modes button { display: grid; justify-items: center; padding: 16px; border-radius: 14px; background: var(--card); border: 1px solid var(--border); transition: background .2s, border-color .2s; }
+  .modes span { height: 104px; display: flex; align-items: center; } .modes img { width: 114px; opacity: .55; transition: opacity .2s; } .modes button:nth-child(1) img { width: 56px; } .modes button:nth-child(2) img { width: 84px; }
+  .modes button[aria-pressed=true] img, .modes button:hover img { opacity: 1; } .modes b { font-weight: 600; margin-top: 8px; }
+  .plan { display: grid; align-content: center; }
+  .days { display: flex; gap: 4px; margin-top: 12px; transition: opacity .2s; } .plan:has(#weekly:not(:checked)) .days { opacity: .45; }
+  .days label { flex: 1; } .days span { display: grid; place-items: center; height: 32px; border-radius: 8px; background: var(--card2); border: 1px solid var(--border); color: var(--muted-fg); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background .2s, color .2s; }
+  .days span:hover { color: var(--foreground); } .days :checked + span { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
+  /* a day from midnight to midnight: tall bars are daylight; the chosen hour is lit, or all softly for any time */
+  .hours .cells i { background: var(--muted); } .hours .cells i.day { background: #2c353c; } .hours .cells i.on { background: var(--primary); }
+  .hours.any .cells i { background: color-mix(in oklab, var(--primary) 32%, var(--card)); }
+  .hours .cells:hover i:not(.on):hover { background: var(--muted-fg); }
+  .scale { display: flex; justify-content: space-between; margin-top: -4px; font: 500 11px var(--mono); color: var(--muted-fg); }
+  .line { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 16px; }
+  .line label { padding: 16px; border-radius: 12px; background: var(--card2); border: 1px solid var(--border); text-align: center; cursor: pointer; transition: background .2s, border-color .2s; } .line b { display: block; font: 600 24px/1.2 var(--display); }
   .limits + .toggle { border-top: 1px solid var(--border); cursor: default; }
-  .cells:has(:focus-visible) { outline: 2px solid var(--on); outline-offset: 4px; }
   /* half a block wider on each side, so a click anywhere on block n means n */
   .cells input { position: absolute; inset: 0 auto 0 calc(-50% / var(--n)); width: calc(100% + 100% / var(--n)); margin: 0; opacity: 0; appearance: none; cursor: pointer; }
   .cells input::-webkit-slider-thumb { appearance: none; width: 1px; height: 68px; }
@@ -379,31 +418,33 @@
 
 <section class="view page hidden" id="sView">
   <div><p class="eyebrow" style="color:var(--primary)">Settings</p><h1>How Puff <em>keeps watch</em></h1></div>
+  <div class="tabs" role="tablist" id="tabs"><button type="button" role="tab" id="t-protect" aria-controls="p-protect">Protection</button><button type="button" role="tab" id="t-speed" aria-controls="p-speed">Speed</button><button type="button" role="tab" id="t-when" aria-controls="p-when">Schedule</button><button type="button" role="tab" id="t-alerts" aria-controls="p-alerts">Alerts</button><button type="button" role="tab" id="t-sigs" aria-controls="p-sigs">Signatures</button></div>
   <div class="settings">
-    <div class="group"><h2>Protection</h2>
-      <label class="toggle"><div><b>Real-time</b><small>Check new files in Downloads, Desktop, Startup, Temp and AppData as they arrive, and guard documents against ransomware.</small></div><input type="checkbox" id="realtime"><span class="switch"></span></label>
-      <div class="toggle src" id="pauseRow"><div><b>Pause real-time</b><small id="pauseText"></small></div>
-        <div class="acts2"><button class="btn ghost" type="button" data-pause="15">15 minutes</button><button class="btn ghost" type="button" data-pause="60">1 hour</button><button class="btn primary" type="button" data-pause="0">Turn back on</button></div></div>
-      <label class="toggle"><div><b>When malware is found</b><small>Only files that are certainly malware are moved by themselves, and you can restore them. Windows files, mailboxes and files over 64 MB always wait for you.</small></div>
-        <select id="on_threat"><option value="ask">Ask me</option><option value="quarantine">Quarantine it</option></select></label>
-      <label class="toggle"><div><b>Show suspicious files</b><small>Files that look risky but are not known malware. Brand-new malware often shows up here first, so turning this off hides some of it.</small></div><input type="checkbox" id="suspicious"><span class="switch"></span></label>
-      <label class="toggle"><div><b>Scan USB drives</b><small>Check USB sticks, SD cards and external disks when they are plugged in.</small></div><input type="checkbox" id="usb"><span class="switch"></span></label>
-      <label class="toggle"><div><b>Cloud check</b><small>Ask CIRCL hashlookup about programs. Only SHA-1 hashes are sent, never files.</small></div><input type="checkbox" id="cloud"><span class="switch"></span></label>
-    </div>
-    <div class="group"><h2>Protected folders</h2>
-      <div class="toggle src"><div><b>Watch more folders</b><small>Programs, scripts, archives and documents that arrive in them are checked in real time. A change takes up to a minute to start.</small></div><button class="btn ghost" id="waAdd" type="button">Add folder</button></div>
-      <div id="waList"></div>
-    </div>
-    <div class="group"><h2>Skipped folders</h2>
-      <div class="toggle src"><div><b>Never check these folders</b><small>For folders you trust that slow scans down or cause false alarms. Malware in them will not be found.</small></div><button class="btn ghost" id="exAdd" type="button">Add folder</button></div>
-      <div id="exList"></div>
-    </div>
-    <div class="group"><h2>Scan speed and memory</h2>
-      <div class="seg" id="modes">
-        <button type="button"><b>Quiet</b><small>Light on this PC, finds less</small></button>
-        <button type="button"><b>Balanced</b><small>Half the processor, full detection</small></button>
-        <button type="button"><b>Maximum</b><small>Fastest, full detection</small></button>
+    <div class="pane" role="tabpanel" id="p-protect" aria-labelledby="t-protect">
+      <div class="box guard" id="guard"><img src="assets/mascot.svg" alt="">
+        <div class="say"><h2 id="guardHead"></h2><p id="pauseText"></p><div class="left" id="pauseBar"><i></i></div>
+          <div class="acts2" id="pauseRow"><button class="btn ghost" type="button" data-pause="15">Pause 15 min</button><button class="btn ghost" type="button" data-pause="60">Pause 1 hour</button><button class="btn primary" type="button" data-pause="0">Turn back on</button></div></div>
+        <label class="sw"><input type="checkbox" id="realtime" aria-label="Real-time protection"><span class="switch"></span></label></div>
+      <div class="box"><h3>When malware is found</h3>
+        <div class="picks" role="radiogroup" data-pick="on_threat"><label><input type="radio" name="on_threat" value="ask"><svg viewBox="0 0 104 60" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 8h18l10 10v34H8ZM26 8v10h10M15 30h14M15 38h14"/><path class="hot" d="M52 10h44v28H74l-10 10V38H52Z"/><path class="hot" d="M69.500 19.500a4.500 4.500 0 1 1 6 4.200c-1.300.5-1.500 1.200-1.500 2.300M74 31h.01"/></svg><b>Ask me</b><small>You decide for every file</small></label><label><input type="radio" name="on_threat" value="quarantine"><svg viewBox="0 0 104 60" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 8h18l10 10v34H8ZM26 8v10h10M15 30h14M15 38h14"/><path d="M43 30h9M49 26.500l3.500 3.500-3.500 3.500"/><rect class="hot" x="62" y="26" width="34" height="26" rx="5"/><path class="hot" d="M69 26v-6a10 10 0 0 1 20 0v6M79 36v6"/></svg><b>Quarantine it</b><small>Locked away at once, you can restore it</small></label></div>
+        <p class="note">Windows files, mailboxes and files over 64 MB always wait for you</p></div>
+      <div class="tiles">
+        <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><input type="checkbox" id="suspicious"><span class="switch"></span><b>Suspicious files</b><small>Show risky files too. New malware often shows up here first</small></label>
+        <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 7V2h4v5M7 7h10v8a5 5 0 0 1-10 0ZM12 20v2"/></svg><input type="checkbox" id="usb"><span class="switch"></span><b>USB drives</b><small>Check sticks, cards and disks when plugged in</small></label>
+        <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19a4.5 4.5 0 0 0 .5-9 6 6 0 0 0-11.7 1.6A3.8 3.8 0 0 0 7 19Z"/></svg><input type="checkbox" id="cloud"><span class="switch"></span><b>Cloud check</b><small>Look programs up at CIRCL. Only SHA-1 hashes are sent</small></label>
       </div>
+      <div class="two">
+        <div class="box dirs good"><header><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.500 3 8 7 10 4-2 7-5.500 7-10V6Z"/><path d="m9 12 2 2 4-4"/></svg><div><h3>Protected folders</h3><small>Also watched in real time, starts within a minute</small></div><button class="btn ghost" id="waAdd" type="button">Add</button></header><div id="waList" data-empty="Downloads, Desktop, Startup, Temp and AppData are always watched"></div></div>
+        <div class="box dirs"><header><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3ZM9 11.500l5 5M14 11.500l-5 5"/></svg><div><h3>Skipped folders</h3><small>Never checked, malware in them is not found</small></div><button class="btn ghost" id="exAdd" type="button">Add</button></header><div id="exList" data-empty="Nothing is skipped"></div></div>
+      </div>
+    </div>
+    <div class="pane" role="tabpanel" id="p-speed" aria-labelledby="t-speed">
+      <div class="modes" id="modes">
+        <button type="button"><span><img src="assets/mascot.svg" alt=""></span><b>Quiet</b><small>Light on this PC, finds less</small></button>
+        <button type="button"><span><img src="assets/mascot.svg" alt=""></span><b>Balanced</b><small>Half the processor, full detection</small></button>
+        <button type="button"><span><img src="assets/mascot.svg" alt=""></span><b>Maximum</b><small>Fastest, full detection</small></button>
+      </div>
+      <div class="group">
       <div class="limits">
         <div class="limit" id="cpuCard"><header><b>Processor</b><span class="pill"></span></header>
           <div class="big"><span></span><small></small></div>
@@ -413,22 +454,34 @@
           <div class="cells"><input type="range" id="ram" min="0" aria-label="Memory use during scans"></div><p></p></div>
       </div>
       <div class="toggle src"><div><small id="limText" role="status"></small></div><button class="btn primary" id="limSave" type="button">Save</button></div>
+      </div>
     </div>
-    <div class="group"><h2>Schedule</h2>
-      <label class="toggle"><div><b>Daily scan</b><small>A quick scan once a day. If the PC was off at that time, it runs when the app opens.</small></div><input type="checkbox" id="daily"><span class="switch"></span></label>
-      <label class="toggle"><div><b>Weekly full scan</b><small>A full scan once a week, when no other scan is running.</small></div><input type="checkbox" id="weekly"><span class="switch"></span></label>
-      <label class="toggle"><div><b>Scan time</b><small>Scheduled scans start within 10 minutes of this hour.</small></div><select id="scan_hour"><option value="">Any time</option></select></label>
-      <label class="toggle"><div><b>Full scan day</b><small>The day for the weekly full scan.</small></div><select id="weekly_day"><option value="">Any day</option></select></label>
-      <label class="toggle"><div><b>Game mode</b><small>While a game, film or presentation fills the screen, scheduled scans pause and pop-ups and sounds stay quiet.</small></div><input type="checkbox" id="game"><span class="switch"></span></label>
-      <label class="toggle"><div><b>Wait for power</b><small>On a laptop, scheduled scans wait until it is plugged in.</small></div><input type="checkbox" id="battery"><span class="switch"></span></label>
-      <label class="toggle" id="autoWrap"><div><b>Start with Windows</b><small>Open minimized when you sign in, so real-time watching keeps running.</small></div><input type="checkbox" id="autostart"><span class="switch"></span></label>
+    <div class="pane" role="tabpanel" id="p-when" aria-labelledby="t-when">
+      <div class="two">
+        <div class="box plan"><label class="sw"><div><h3>Daily quick scan</h3><small>Running programs, Downloads, Desktop and Startup</small></div><input type="checkbox" id="daily"><span class="switch"></span></label></div>
+        <div class="box plan"><label class="sw"><div><h3>Weekly full scan</h3><small>Every file on your disks</small></div><input type="checkbox" id="weekly"><span class="switch"></span></label>
+          <div class="days" role="radiogroup" data-pick="weekly_day"><label><input type="radio" name="weekly_day" value=""><span>Any</span></label><label><input type="radio" name="weekly_day" value="1"><span>Mon</span></label><label><input type="radio" name="weekly_day" value="2"><span>Tue</span></label><label><input type="radio" name="weekly_day" value="3"><span>Wed</span></label><label><input type="radio" name="weekly_day" value="4"><span>Thu</span></label><label><input type="radio" name="weekly_day" value="5"><span>Fri</span></label><label><input type="radio" name="weekly_day" value="6"><span>Sat</span></label><label><input type="radio" name="weekly_day" value="0"><span>Sun</span></label></div></div>
+      </div>
+      <div class="box limit hours" id="hourCard"><header><h3>Start time</h3><button class="btn ghost" id="anyTime" type="button">Any time</button></header>
+        <div class="big"><span></span><small></small></div>
+        <div class="cells"><input type="range" id="scan_hour" min="0" aria-label="Hour scheduled scans start"></div>
+        <div class="scale"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+        <p></p></div>
+      <div class="tiles">
+        <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10a5 5 0 0 1 5 5v2.5a3 3 0 0 1-5.4 1.8L15.500 15h-7l-1.100 1.300A3 3 0 0 1 2 14.500V12a5 5 0 0 1 5-5ZM8 10v3M6.500 11.500h3M16 11.500h.01"/></svg><input type="checkbox" id="game"><span class="switch"></span><b>Game mode</b><small>Scheduled scans, pop-ups and sounds wait while a game or film fills the screen</small></label>
+        <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0ZM12 17v5"/></svg><input type="checkbox" id="battery"><span class="switch"></span><b>Wait for power</b><small>On a laptop, scheduled scans wait until it is plugged in</small></label>
+        <label class="tile" id="autoWrap"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9M6.300 7a8 8 0 1 0 11.400 0"/></svg><input type="checkbox" id="autostart"><span class="switch"></span><b>Start with Windows</b><small>Opens minimized, so protection keeps running</small></label>
+      </div>
     </div>
-    <div class="group"><h2>Notifications and quarantine</h2>
-      <label class="toggle"><div><b>Windows notifications</b><small>A pop-up when a scan or an update ends.</small></div><input type="checkbox" id="toasts"><span class="switch"></span></label>
-      <label class="toggle"><div><b>Sound</b><small>A short sound when a scheduled scan or a USB check ends.</small></div><input type="checkbox" id="sound"><span class="switch"></span></label>
-      <label class="toggle"><div><b>Empty old quarantine</b><small>Deletes quarantined files for good once they are this old. They can not be restored after that.</small></div>
-        <select id="keep_days"><option value="0">Never</option><option value="30">After 30 days</option><option value="60">After 60 days</option><option value="90">After 90 days</option></select></label>
+    <div class="pane" role="tabpanel" id="p-alerts" aria-labelledby="t-alerts">
+      <div class="tiles two2">
+        <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.500 7 2.500 7h-17S6 15 6 9ZM10 20a2 2 0 0 0 4 0"/></svg><input type="checkbox" id="toasts"><span class="switch"></span><b>Windows notifications</b><small>A pop-up when a scan or an update ends</small></label>
+        <label class="tile"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500ZM16 9a4.200 4.200 0 0 1 0 6M18.700 6.300a8 8 0 0 1 0 11.400"/></svg><input type="checkbox" id="sound"><span class="switch"></span><b>Sound</b><small>A short sound when a scheduled scan or USB check ends</small></label>
+      </div>
+      <div class="box"><h3>Empty old quarantine</h3><small>Files locked away for longer than this are deleted for good and can not be restored</small>
+        <div class="line" role="radiogroup" data-pick="keep_days"><label><input type="radio" name="keep_days" value="0"><b>Never</b><small>Keep all</small></label><label><input type="radio" name="keep_days" value="30"><b>30</b><small>days</small></label><label><input type="radio" name="keep_days" value="60"><b>60</b><small>days</small></label><label><input type="radio" name="keep_days" value="90"><b>90</b><small>days</small></label></div></div>
     </div>
+    <div class="pane" role="tabpanel" id="p-sigs" aria-labelledby="t-sigs">
     <div class="group"><h2>Signatures</h2>
       <div class="toggle src"><div><b>Daily signature updates</b><small>Malware hashes, YARA rules, and the newest MalwareBazaar samples and URLhaus addresses, prepared by Spinykit every day. Nothing to set up.</small></div><span class="pill" id="srcPill">Active</span></div>
       <details class="own">
@@ -440,6 +493,7 @@
             <button class="btn ghost" id="abuseClear" type="button" hidden>Remove key</button></div>
         </div>
       </details>
+    </div>
     </div>
   </div>
 </section>
@@ -571,7 +625,7 @@
     $('updTag').textContent = ago(info.updated);
     $('qCount').textContent = info.quarantined;
     for (const k of SWITCHES) $(k).checked = info[k];
-    for (const k of SELECTS) $(k).value = info[k] ?? '';
+    for (const k of PICKS) for (const i of document.getElementsByName(k)) i.checked = i.value === String(info[k] ?? '');
     $('abuseKey').placeholder = info.abuse_key ? 'saved (type to replace)' : 'not set';
     $('abuseClear').hidden = !info.abuse_key;
     showSource(!!info.abuse_key);
@@ -579,12 +633,27 @@
     pc = info;
     showRealtime();
     fillLimits();
+    cells('scan_hour', 24, info.scan_hour == null ? 0 : info.scan_hour + 1, k => 34 + 66 * Math.max(0, Math.sin((k - 6) / 13 * Math.PI)));
+    showHour();
   }
 
   const SWITCHES = ['cloud', 'realtime', 'daily', 'weekly', 'usb', 'autostart', 'suspicious', 'game', 'battery', 'toasts', 'sound'];
-  const SELECTS = ['on_threat', 'keep_days', 'scan_hour', 'weekly_day'];
-  for (let h = 0; h < 24; h++) $('scan_hour').add(new Option(`${String(h).padStart(2, '0')}:00`, h));
-  ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].forEach((d, i) => $('weekly_day').add(new Option(d, i)));
+  const PICKS = ['on_threat', 'keep_days', 'weekly_day'];
+
+  function tab(id) {
+    for (const t of $('tabs').children) { t.setAttribute('aria-selected', t.id === 't-' + id); t.tabIndex = t.id === 't-' + id ? 0 : -1; $(t.getAttribute('aria-controls')).hidden = t.id !== 't-' + id; }
+  }
+  tab('protect');
+
+  function showHour() {
+    const h = pc.scan_hour, c = $('hourCard');
+    c.classList.toggle('any', h == null);
+    c.querySelectorAll('i').forEach((e, k) => { e.classList.toggle('on', k === h); e.classList.toggle('day', k >= 7 && k < 19); });
+    c.querySelector('.big span').textContent = h == null ? 'Any time' : `${String(h).padStart(2, '0')}:00`;
+    c.querySelector('.big small').textContent = h == null ? 'as soon as one is due' : h < 6 ? 'at night' : h < 12 ? 'in the morning' : h < 18 ? 'in the afternoon' : 'in the evening';
+    $('scan_hour').setAttribute('aria-valuetext', c.querySelector('.big span').textContent);
+    $('anyTime').hidden = h == null; c.querySelector('p').textContent = h == null ? 'Click an hour to choose one' : 'Starts within 10 minutes of this hour. If the PC was off, it starts when the app opens';
+  }
 
   // the scheduled scan that should start now, if any; `now` only for checks
   function dueScan(i, now = new Date()) {
@@ -649,17 +718,22 @@
     $('srcPill').classList.toggle('off', own);
   }
 
+  let pauseLength;  // minutes, for the bar
   function showRealtime() {
     const left = pc.paused * 1000 - Date.now(), paused = pc.realtime && left > 0, on = pc.realtime && !paused;
     const until = new Date(pc.paused * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
     $('rtBadge').classList.toggle('off', !on);
     $('rtText').textContent = on ? 'real-time on' : paused ? `paused until ${until}` : 'real-time off';
-    $('rtSub').textContent = on ? 'watching new files' : 'new files are not checked';
-    $('pauseRow').hidden = !pc.realtime;
-    $('pauseText').textContent = paused ? `Paused until ${until}. New files and programs are not checked until then.` : 'It turns itself back on. New files and programs are not checked meanwhile.';
+    $('rtSub').textContent = on ? 'watching new files' : 'files are not checked';
+    $('guard').className = 'box guard' + (on ? '' : paused ? ' paused' : ' off');
+    $('guardHead').textContent = on ? 'Puff is watching' : paused ? `Puff is resting until ${until}` : 'Puff is off duty';
+    $('pauseText').textContent = on ? 'New files and programs are checked in real time, and your documents are guarded against ransomware'
+      : paused ? `${plural(Math.ceil(left / 60000), 'minute')} left. New files and programs are not checked until then` : 'New files and programs are not checked, and nothing guards against ransomware';
+    $('pauseRow').hidden = !pc.realtime; $('pauseBar').hidden = !paused;
+    if (paused) $('pauseBar').firstElementChild.style.transform = `scaleX(${Math.min(1, left / 60000 / (pauseLength || 60))})`;
     for (const b of document.querySelectorAll('[data-pause]')) b.hidden = (b.dataset.pause === '0') !== paused;
     clearTimeout(showRealtime.timer);
-    if (paused) showRealtime.timer = setTimeout(showRealtime, left + 500);
+    if (paused) showRealtime.timer = setTimeout(showRealtime, Math.min(left + 500, 20000));
   }
 
   // Memory, registry, hosts-file and certificate findings are not a file Quarantine/Ignore could act on, and a bad
@@ -850,9 +924,9 @@
     list.innerHTML = '';
     for (const dir of dirs) {
       const row = document.createElement('div');
-      row.className = 'toggle src';
-      row.innerHTML = '<div><small></small></div><button class="btn ghost" type="button">Remove</button>';
-      row.querySelector('small').textContent = dir;
+      row.className = 'dir';
+      row.innerHTML = '<span></span><button type="button">×</button>';
+      row.querySelector('span').textContent = row.title = dir;
       row.querySelector('button').setAttribute('aria-label', `Remove ${dir}`);
       row.querySelector('button').onclick = () => remove(dir);
       list.append(row);
@@ -1018,8 +1092,17 @@
     $('abuseKey').onchange = e => e.target.value.trim() && setKey(e.target.value.trim());
     $('abuseClear').onclick = () => setKey('');
     for (const k of SWITCHES) $(k).onchange = e => { api().set_option(k, e.target.checked); pc[k] = e.target.checked; showRealtime(); };
-    for (const k of SELECTS) $(k).onchange = e => api().set_value(k, e.target.value === '' ? null : k === 'on_threat' ? e.target.value : +e.target.value);
-    for (const b of document.querySelectorAll('[data-pause]')) b.onclick = async () => { pc.paused = await api().pause(+b.dataset.pause); showRealtime(); };
+    for (const k of PICKS) for (const i of document.getElementsByName(k)) i.onchange = () => api().set_value(k, i.value === '' ? null : k === 'on_threat' ? i.value : +i.value);
+    $('scan_hour').oninput = () => { pc.scan_hour = limit('scan_hour') - 1; showHour(); };
+    $('scan_hour').onchange = () => api().set_value('scan_hour', pc.scan_hour);
+    $('anyTime').onclick = () => { pc.scan_hour = null; $('scan_hour').value = 0; showHour(); api().set_value('scan_hour', null); };
+    for (const t of $('tabs').children) t.onclick = () => tab(t.id.slice(2));
+    $('tabs').onkeydown = e => {
+      const next = { ArrowRight: 'nextElementSibling', ArrowLeft: 'previousElementSibling' }[e.key];
+      const t = next && document.activeElement[next];
+      if (t) { t.focus(); t.click(); }
+    };
+    for (const b of document.querySelectorAll('[data-pause]')) b.onclick = async () => { pauseLength = +b.dataset.pause; pc.paused = await api().pause(+b.dataset.pause); showRealtime(); };
     $('waAdd').onclick = async () => { await api().watch_add(); renderWatched(); };
     [...$('modes').children].forEach((b, k) => b.onclick = () => { const [cpu, parts] = modes()[k]; $('cpu').value = cpu; $('ram').value = parts + 1; showLimits(); });
     $('cpu').oninput = $('ram').oninput = showLimits;
