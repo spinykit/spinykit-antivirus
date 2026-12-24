@@ -25,8 +25,6 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=force
-; an upgrade starts from the tasks' own defaults, so "checkedonce" leaves the user's start-with-Windows choice alone
-UsePreviousTasks=no
 
 [Files]
 Source: "..\rust\target\release\spinykit.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -35,7 +33,7 @@ Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop icon"; Flags: unchecked
-Name: "autostart"; Description: "Start with Windows, so protection stays on after a restart"; Flags: checkedonce
+Name: "autostart"; Description: "Start with Windows, so protection stays on after a restart"; Check: FirstInstall
 
 [Icons]
 Name: "{group}\Spinykit Antivirus"; Filename: "{app}\spinykit.exe"; IconFilename: "{app}\icon.ico"; AppUserModelID: "Spinykit.Antivirus"
@@ -68,6 +66,21 @@ Root: HKCU; Subkey: "Software\Classes\Directory\shell\Spinykit"; ValueType: stri
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\Spinykit\command"; ValueType: string; ValueData: """{app}\spinykit.exe"" --scan ""%1"""
 
 [Code]
+var
+  Upgrade: Boolean;
+
+function InitializeSetup: Boolean;
+begin
+  Upgrade := RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0F3D52-8E1C-4C1B-9B7A-5A1D2E7C9F31}_is1');
+  Result := True;
+end;
+
+// an upgrade leaves the user's start-with-Windows choice alone ("checkedonce" ticked it again in a silent upgrade)
+function FirstInstall: Boolean;
+begin
+  Result := not Upgrade;
+end;
+
 // Removes our data folder. Quarantine may hold a file taken by mistake, so it only goes if the user says so
 // (a silent uninstall keeps it).
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -93,7 +106,7 @@ begin
   begin
     repeat
       if (F.Name <> '.') and (F.Name <> '..') and (CompareText(F.Name, 'quarantine') <> 0) then
-        DelTree(Data + '\' + F.Name, True, True, True);
+        DelTree(Data + '\' + F.Name, (F.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0, True, True);
     until not FindNext(F);
     FindClose(F);
   end;

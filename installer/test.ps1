@@ -79,13 +79,16 @@ Install $new 'install'
 Check-Installed 'install'
 Check 'install: starts with Windows' ((Autostart) -eq "`"$exe`" --minimized")
 
-# neither the installer nor the program may be a finding of our own
-"1$new", "1$exe" | Set-Content "$env:RUNNER_TEMP\check.txt"
+# "1": as a download. Any unsigned download is "suspicious", so for the installer only a threat is a failure
+"1$new", "0$exe" | Set-Content "$env:RUNNER_TEMP\check.txt"
 cmd /c "`"$exe`" --check < `"$env:RUNNER_TEMP\check.txt`" > `"$env:RUNNER_TEMP\found.json`""
 $found = Get-Content "$env:RUNNER_TEMP\found.json" -Raw
 Write-Host $found
 $rows = $found | ConvertFrom-Json -NoEnumerate
-Check 'Spinykit finds nothing in its own installer and program' ($rows.Count -eq 2 -and $rows[0][2].Count -eq 0 -and $rows[1][2].Count -eq 0)
+$setupRow = $rows.Where({ $_[0] -eq $new })[0] # rows come in any order
+$exeRow = $rows.Where({ $_[0] -eq $exe })[0]
+Check 'Spinykit sees no threat in its own installer' ($setupRow -and -not ($setupRow[2] | Where-Object { $_[0] -eq 'threat' }))
+Check 'Spinykit finds nothing in its own program' ($exeRow -and $exeRow[2].Count -eq 0)
 
 '{"on_threat":"quarantine","keep_days":90,"daily":false,"welcomed":true}' | Set-Content "$data\settings.json"
 $p = Start-App 'install'
@@ -102,6 +105,7 @@ Remove-ItemProperty $run Spinykit
 $s = Settings; $s | Add-Member autostart $false -Force; $s | ConvertTo-Json | Set-Content "$data\settings.json"
 $p = Start-App 'before upgrade'
 $q = Quarantine-Hashes
+Check 'before upgrade: start-with-Windows is off' (-not (Autostart))
 Install $new 'upgrade'
 Check 'upgrade: the running app was closed' $p.HasExited
 Check-Installed 'upgrade'
