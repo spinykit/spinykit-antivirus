@@ -2300,6 +2300,20 @@ fn self_unpacking_node_scripts_and_spying_extensions_are_flagged() {
     assert_eq!(extension(all, &hidden), 1);
     assert_eq!(extension(all, "chrome.cookies.getAll({})"), 0);
     assert_eq!(extension(&all.replace("<all_urls>", "https://example.com/*"), &hidden), 0);
+    // the same, unpacked in a folder
+    let dir = std::env::temp_dir().join(format!("spinykit-ext-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("js")).unwrap();
+    let js = dir.join(r"js\background.js");
+    std::fs::write(&js, &hidden).unwrap();
+    let on_disk = |manifest: &str| {
+        std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+        let (_, found) = engine::check_file(&js, &s, &mut engine::Scanners::new(&s), None, false, &HashSet::new(), 0).unwrap();
+        found.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
+    };
+    let (spy, plain) = (on_disk(all), on_disk("{}"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(spy.len() == 1 && spy[0].contains("Browser extension"), "{spy:?}");
+    assert!(plain.is_empty(), "{plain:?}");
 }
 
 /// Small files built to use up all memory: without the limits each of these aborts the whole program.

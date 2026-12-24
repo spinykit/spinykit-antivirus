@@ -614,6 +614,9 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
     }
     hits.extend(timed("program model", || crate::model::verdict(data, &sections)));
     // .pyc: PyInstaller's scripts and modules (marshalled code keeps its strings as they are)
+    if ext == ".js" && obfuscated_js(data) {
+        hits.push(format!("~{OBFUSCATED_JS}"));
+    }
     // big .js is usually an app bundle; a big .vbs/.bat/.hta/.ps1 is a dropper padded past scanners' size limits
     // unless it is Windows Script Host code that creates objects, which no web page's bundle does
     let small_or_padded = data.len() <= 4 << 20 || !matches!(ext, ".js" | ".pyc")
@@ -880,7 +883,7 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
     let mut spy = manifest.is_some_and(|n| {
         let mut text = String::new();
         let _ = z.by_name(&n).map(|m| m.take(1 << 20).read_to_string(&mut text));
-        text.contains("\"manifest_version\"") && text.contains("\"cookies\"") && ["<all_urls>", "\"*://*/*\"", "\"https://*/*\""].iter().any(|k| text.contains(k))
+        reads_all_cookies(&text)
     });
     for i in 0..z.len() {
         if z.by_index_raw(i).is_ok_and(|m| m.encrypted()) {
@@ -909,14 +912,29 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         }
         let shown = format!("{shown_base} > {mname}");
         let mext = ext_of(&mname);
-        if spy && mext == ".js" && data.windows(3).filter(|w| w == b"_0x").count() >= 200 {
+        if spy && mext == ".js" && obfuscated_js(&data) {
             spy = false; // once per extension
-            found.push(finding("suspicious", "Browser extension with hidden code that can read every site's cookies", shown_base));
+            found.push(finding("suspicious", SPY_EXTENSION, shown_base));
         }
         found.extend(member_findings(&data, &mext, ext, &shown, sigs, scanner));
         found.extend(scan_bytes(&data, &mext, &shown, sigs, scanner, depth + 1));
     }
     found
+}
+
+/// Common in web pages, so it only counts for a downloaded script or inside a browser extension that spies.
+const OBFUSCATED_JS: &str = "Machine-obfuscated code";
+const SPY_EXTENSION: &str = "Browser extension with hidden code that can read every site's cookies";
+
+/// A browser extension's manifest.json that asks for the cookies of every site.
+fn reads_all_cookies(manifest: &str) -> bool {
+    manifest.contains("\"manifest_version\"") && manifest.contains("\"cookies\"")
+        && ["<all_urls>", "\"*://*/*\"", "\"https://*/*\""].iter().any(|k| manifest.contains(k))
+}
+
+/// obfuscator.io's _0x4b07 names all over.
+fn obfuscated_js(data: &[u8]) -> bool {
+    data.windows(3).filter(|w| w == b"_0x").count() >= 200
 }
 
 /// Windows' own bsdtar (System32): reads rar, 7z, iso, cab and tar.* and refuses ../ and absolute member paths.
@@ -1303,6 +1321,11 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
         if reasons.iter().any(|r| r.starts_with("Unsigned program")) {
             // PE traits only count for unsigned programs from the internet
             found.extend(entry.hits.iter().filter_map(|h| h.strip_prefix('~')).map(|h| finding("suspicious", h, &shown)));
+        }
+        // an unpacked extension (ChromeLoader & co. drop one and start the browser with it); its scripts may sit in subfolders
+        if entry.hits.iter().any(|h| h.strip_prefix('~') == Some(OBFUSCATED_JS)) && path.ancestors().skip(1).take(4)
+            .any(|d| std::fs::read_to_string(d.join("manifest.json")).is_ok_and(|m| reads_all_cookies(&m))) {
+            found.push(finding("suspicious", SPY_EXTENSION, &shown));
         }
     }
     if depth == 0 {
