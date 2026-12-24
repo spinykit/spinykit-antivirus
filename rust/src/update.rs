@@ -789,7 +789,8 @@ mod clam_bundle_tests {
         fn finds(&self) -> Vec<String> {
             let s = load_sigs(&self.user, true);
             assert!(s.changed.is_empty());
-            let mut hits = crate::engine::engine_hits(b"a needle", ".txt", &s, &mut crate::engine::Scanners::new(&s));
+            let mut hits = crate::engine::engine_hits(b"MZ a needle", ".exe", &s, &mut crate::engine::Scanners::new(&s));
+            hits.retain(|h| h.starts_with("ClamAV"));
             hits.push(format!("{} hashes", s.clam.map_or(0, |c| c.len())));
             hits
         }
