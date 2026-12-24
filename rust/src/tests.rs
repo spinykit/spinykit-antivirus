@@ -2005,8 +2005,10 @@ fn script_padded_past_size_limits_is_still_checked() {
     assert!(padded.len() > 6 << 20);
     let names = |n| engine::check_bytes(padded.as_bytes(), n, &s, &mut engine::Scanners::new(&s)).into_iter().map(|f| f.name).collect::<Vec<_>>();
     assert!(names("drop.vbs").iter().any(|n| n.contains("Hidden PowerShell")), "{:?}", names("drop.vbs"));
-    // a big .js is an app bundle: still left alone
-    assert!(names("bundle.js").is_empty(), "{:?}", names("bundle.js"));
+    // a big .js is an app bundle and left alone, unless it is Windows Script Host code
+    assert!(names("drop.js").iter().any(|n| n.contains("Hidden PowerShell")), "{:?}", names("drop.js"));
+    let bundle = padded.replace("CreateObject(\"", "CreateObject(name: "); // TypeScript's own worker describes WScript
+    assert!(engine::check_bytes(bundle.as_bytes(), "bundle.js", &s, &mut engine::Scanners::new(&s)).is_empty());
 }
 
 #[test]
@@ -2156,6 +2158,8 @@ fn december_2026_script_tricks_are_flagged() {
     let typed = format!("@echo off\n{}", format!("echo {}\n", "Qk9".repeat(30)).repeat(60));
     let dims: String = (0..20).map(|i| format!("Dim qFirstHeader{}\n", 1000 + i)).collect();
     let numbers = format!("{}new ActiveXObject(n);", "d += \"77,90,144,\";\n".repeat(60));
+    let lines = format!("{}& ([scriptblock]::Create($b))", format!("$a='{}'\n", "3f9A".repeat(20)).repeat(20));
+    let short = format!("{}\n$c=[Convert]::FromBase64String('{}'); Invoke-WebRequest $c", "# text ".repeat(300), "QUJD".repeat(250));
     let xors = "$a = $b -bxor 7\n".repeat(100);
     for (text, ext, want) in [
         (sums.as_str(), ".vbs", "Machine-obfuscated"),
@@ -2166,7 +2170,10 @@ fn december_2026_script_tricks_are_flagged() {
         ("f=new ActiveXObject(names[1]); f.ExpandEnvironmentStrings(q)", ".js", "decodes"),
         (typed.as_str(), ".bat", "base64"),
         ("curl -o a.gz http://8.8.4.4/a.gz", ".bat", "only a number"),
-        ("var a=new ActiveXObject(q([12,34],5,6)); a.ExpandEnvironmentStrings(b)", ".js", "decodes"),
+        ("var a=new ActiveXObject(q([12,34],5,6)); a[q([9,8],5,6)](b)", ".js", "decodes"),
+        (lines.as_str(), ".ps1", "decodes"),
+        (short.as_str(), ".ps1", "decodes"),
+        ("<script>new ActiveXObject('WScript.Shell').Run(y);window.moveTo(-9999,0)</script>", ".hta", "closes its window"),
         (numbers.as_str(), ".js", "decodes"),
         (xors.as_str(), ".ps1", "Machine-obfuscated"),
         ("@EcHo oFf\nsEt a=1\ngOTo b\neCHo x\nsTaRT y", ".bat", "Machine-obfuscated"),
@@ -2184,6 +2191,7 @@ fn december_2026_script_tricks_are_flagged() {
     let letters = |i: u8| format!("Consumer{}{}", (b'A' + i % 26) as char, "x".repeat(1 + i as usize / 26));
     assert_eq!(engine::crypter_names(numbered(&letters).as_bytes()), 60);
     assert_eq!(engine::crypter_names(numbered(&|_| "HttpError".into()).as_bytes()), 1);
+    let signed = format!("Invoke-Command -ScriptBlock {{ hostname }}\n# SIG # Begin signature block\n{}", format!("# {}\n", "MIIa".repeat(16)).repeat(100));
     let index = format!("Search.setIndex({{\"expandenvironmentstrings\":[{}]}})", "1,".repeat(60_000)); // Python's own documentation
     for (text, ext) in [
         ("curl http://192.168.1.10/a.zip -o a.zip\ncurl http://127.0.0.1:8080/", ".bat"),
@@ -2192,12 +2200,33 @@ fn december_2026_script_tricks_are_flagged() {
         ("while(!![]){parseInt('1')}", ".js"), // a web page's
         ("echo building\necho done", ".cmd"),
         (index.as_str(), ".js"),
+        (signed.as_str(), ".ps1"),
         ("@Echo Off\nSet a=1\nSET b=2\nEcho x\nGoto c\nCall d\nStart e\nSetLocal", ".cmd"),
         ("v += \"1,2\"; new ActiveXObject('Msxml2.XMLHTTP');", ".js"),
         ("urlopen('http://8.8.4.4/') webclient", ".pyc"),
     ] {
         assert!(tricks(text.as_bytes(), ext).is_empty() && check(text.as_bytes()).is_empty(), "{text}");
     }
+}
+
+/// The script heuristics alone over the scripts under SPINY_SCAN (folders separated by ';'): a false-alarm check in
+/// minutes instead of a whole scan.
+#[test]
+#[ignore]
+fn script_tricks_on_dirs() {
+    let mut n = 0;
+    for dir in std::env::var("SPINY_SCAN").expect("SPINY_SCAN").split(';') {
+        for e in walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file()) {
+            let ext = engine::ext_of(&e.path().to_string_lossy());
+            if ![".ps1", ".hta", ".js", ".vbs", ".bat", ".cmd", ".wsf"].contains(&ext.as_str()) { continue }
+            let Ok(data) = std::fs::read(e.path()) else { continue };
+            n += 1;
+            for h in crate::script::tricks(&data, &ext) {
+                println!("HIT {h} {}", e.path().display());
+            }
+        }
+    }
+    println!("scripts checked: {n}");
 }
 
 /// Model training input: features of the clean programs under SPINY_SCAN (folders separated by ';').

@@ -615,7 +615,12 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
     hits.extend(timed("program model", || crate::model::verdict(data, &sections)));
     // .pyc: PyInstaller's scripts and modules (marshalled code keeps its strings as they are)
     // big .js is usually an app bundle; a big .vbs/.bat/.hta/.ps1 is a dropper padded past scanners' size limits
-    let small_or_padded = data.len() <= 4 << 20 || !matches!(ext, ".js" | ".pyc");
+    // unless it is Windows Script Host code that creates objects, which no web page's bundle does
+    let small_or_padded = data.len() <= 4 << 20 || !matches!(ext, ".js" | ".pyc")
+        || (ext == ".js" && {
+            let has = |k: &[u8]| data.windows(k.len()).any(|w| w.eq_ignore_ascii_case(k));
+            has(b"wscript.") && [&b"activexobject("[..], b"createobject(\"", b"createobject('"].iter().any(|k| has(k))
+        });
     if (crate::script::SCRIPT_EXT.contains(&ext) || ext == ".pyc") && small_or_padded {
         let mut payloads = timed("script payloads", || crate::script::payloads(data));
         if matches!(ext, ".bat" | ".cmd") {

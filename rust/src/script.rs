@@ -292,29 +292,37 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
     if ext == ".hta" || (web_type && host) {
         // obfuscator.io's loop that shuffles its table of strings, and payloads in one line of 100 KB
         generated |= (t.contains("while(!![])") && t.contains("parseint(")) 
-            || (["activexobject(", "createobject(", "wscript."].iter().any(|k| t.contains(k)) && t.lines().any(|l| l.len() > 100_000));
+            || (["activexobject(", "createobject(\"", "createobject('"].iter().any(|k| t.contains(k)) && t.lines().any(|l| l.len() > 100_000));
+    }
+    if web_type || ext == ".hta" {
         // ActiveXObject(names[0]): the object's name comes from a decoded list
-        runs_decoded |= host && t.match_indices("activexobject(").any(|(i, k)| {
+        runs_decoded |= t.match_indices("activexobject(").any(|(i, k)| {
             let rest = &t.as_bytes()[i + k.len()..];
             let name = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_' || **c == b'$').count();
-            // or from a decoder fed with numbers: ActiveXObject(f([12,34],5,6))
+            // or from a decoder fed with numbers: ActiveXObject(f([12,34],5,6)); such a script hides the name WScript too
             let list = rest.get(name..).unwrap_or_default();
-            name > 0 && list.strip_prefix(b"([").or(list.strip_prefix(b"[")).and_then(|l| l.first()).is_some_and(u8::is_ascii_digit)
+            let list = list.strip_prefix(b"([").or(list.strip_prefix(b"[").filter(|_| host));
+            name > 0 && list.and_then(|l| l.first()).is_some_and(u8::is_ascii_digit)
         });
     }
     // x += "12,34,": the hidden program appended line by line as numbers
     runs_decoded |= (web_type || ext == ".hta") && t.contains("activexobject(") && t.lines().filter(|l| {
         l.split_once("+= \"").is_some_and(|(_, v)| v.starts_with(|c: char| c.is_ascii_digit()) && v.contains(','))
     }).count() >= 50;
-    // a tiny .hta that only starts something and closes its own window
-    if ext == ".hta" && t.len() < 8192 && t.contains("createobject(") && t.contains("close(")
+    // a tiny .hta that only starts something and closes its own window or moves it off the screen
+    if ext == ".hta" && t.len() < 8192 && (t.contains("createobject(") || t.contains("activexobject("))
+        && ["close(", "moveto(", "msiexec"].iter().any(|k| t.contains(k))
         && ["xmlhttp", ".exec", ".run", "shellexecute"].iter().any(|k| t.contains(k)) {
         out.push("Suspicious script: Runs something and closes its window".to_string());
     }
     if ext == ".ps1" {
-        // most of the script is one gzip blob in base64
-        let blob = raw.split(|c: char| !(c.is_ascii_alphanumeric() || "+/=".contains(c))).filter(|r| r.starts_with("H4sI")).map(str::len).max();
-        runs_decoded |= blob.is_some_and(|n| n > 1000 && n * 2 > raw.len());
+        // most of the script is encoded text, the rest decodes and runs it (a signature at the end is base64 too)
+        let code = raw.split("# SIG # Begin").next().unwrap_or("");
+        let blob: usize = code.split(|c: char| !(c.is_ascii_alphanumeric() || "+/=".contains(c))).map(str::len).filter(|&n| n >= 60).sum();
+        let runs = ["-bxor", "scriptblock", "iex", "invoke-expression", "::load("].iter().any(|k| t.contains(k)) || code.contains("H4sI");
+        runs_decoded |= blob > 1000 && blob * 2 > code.len() && runs;
+        // a short downloader that keeps its address or command in base64
+        runs_decoded |= blob > 500 && code.len() < 8192 && t.contains("frombase64string") && t.contains("invoke-webrequest");
         generated |= t.matches("-bxor").count() >= 100; // every string has its own decoder
     }
     if matches!(ext, ".bat" | ".cmd") {
