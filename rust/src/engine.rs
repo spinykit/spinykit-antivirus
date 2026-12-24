@@ -453,7 +453,7 @@ pub(crate) fn pe_imports(data: &[u8], sections: &[Section]) -> Vec<String> {
         let Some(mut t) = rva(if oft != 0 { oft } else { ft }) else { continue };
         for _ in 0..8192 {
             let v = if pe64 { u64at(t) } else { u32at(t).map(u64::from) }.unwrap_or(0);
-            if v == 0 {
+            if v == 0 || out.len() >= 65_536 { // many DLL entries can share one table
                 break;
             }
             out.push(if v >> if pe64 { 63 } else { 31 } == 0 {
@@ -875,6 +875,13 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
     if !OFFICE_X.contains(&ext) && (1..=3).contains(&files.len()) && files.iter().all(|e| crate::script::SCRIPT_EXT.contains(&e.as_str()) && e != ".ps1") {
         found.push(finding("suspicious", "Archive holds only a script", shown_base));
     }
+    // a browser extension that reads cookies on every site; the stores refuse obfuscated code, so none of theirs has it
+    let manifest = z.file_names().flatten().find(|n| n.rsplit('/').next() == Some("manifest.json")).map(String::from);
+    let mut spy = manifest.is_some_and(|n| {
+        let mut text = String::new();
+        let _ = z.by_name(&n).map(|m| m.take(1 << 20).read_to_string(&mut text));
+        text.contains("\"manifest_version\"") && text.contains("\"cookies\"") && ["<all_urls>", "\"*://*/*\"", "\"https://*/*\""].iter().any(|k| text.contains(k))
+    });
     for i in 0..z.len() {
         if z.by_index_raw(i).is_ok_and(|m| m.encrypted()) {
             ENCRYPTED.set(true);
@@ -902,6 +909,10 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         }
         let shown = format!("{shown_base} > {mname}");
         let mext = ext_of(&mname);
+        if spy && mext == ".js" && data.windows(3).filter(|w| w == b"_0x").count() >= 200 {
+            spy = false; // once per extension
+            found.push(finding("suspicious", "Browser extension with hidden code that can read every site's cookies", shown_base));
+        }
         found.extend(member_findings(&data, &mext, ext, &shown, sigs, scanner));
         found.extend(scan_bytes(&data, &mext, &shown, sigs, scanner, depth + 1));
     }

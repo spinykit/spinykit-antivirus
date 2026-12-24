@@ -362,6 +362,13 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
             out.push("Suspicious script: Downloads and runs code".to_string());
         }
     }
+    // Node.js droppers and npm worms: one huge line that unpacks itself with eval and new Function, and can start
+    // programs. "Script:", so it also counts inside node_modules (0 of 16,152 clean small scripts match)
+    if ext == ".js" && (4096..65536).contains(&data.len()) && t.matches("new function").count() >= 2
+        && ["child_process", "eval(", "fromcharcode", "require("].iter().all(|k| t.contains(k))
+        && t.lines().any(|l| l.len() * 10 >= t.len() * 7) {
+        out.push("Script: Unpacks hidden code and can start programs (Node.js)".to_string());
+    }
     if runs_decoded {
         out.push("Suspicious script: Runs code it decodes at run time".to_string());
     }
@@ -400,7 +407,7 @@ fn char_codes(lower: &str) -> Vec<Vec<u8>> {
         let mut s = String::new();
         for (i, _) in lower.match_indices(key) {
             let rest = &lower[i + key.len()..];
-            let span = if one { &rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())] } else { rest.split(')').next().unwrap_or("") };
+            let span = if one { &rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())] } else { rest.split(['(', ')']).next().unwrap_or("") };
             s.extend(span.split(',').filter_map(|n| { let n = n.trim(); n.strip_prefix("0x").map_or(n.parse::<u32>().ok(), |h| u32::from_str_radix(h, 16).ok()) }).filter_map(char::from_u32));
         }
         if s.len() >= 4 {

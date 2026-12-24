@@ -2277,3 +2277,61 @@ fn wrapper_installers_are_flagged() {
     // damaged tables
     assert!(crate::docs::check_msi(&[("!CustomAction".into(), vec![255; 16]), ("!_StringPool".into(), vec![0, 0, 0, 0, 0, 0, 255])]).is_empty());
 }
+
+#[test]
+fn self_unpacking_node_scripts_and_spying_extensions_are_flagged() {
+    let node = |line: &str| format!("const c = require('child_process');\nconst f = new Function('a', 'b'); new Function('x'); eval(String.fromCharCode(1)); var d='{line}';");
+    let hit = |code: &str| crate::script::tricks(code.as_bytes(), ".js").iter().any(|h| h.contains("Node.js"));
+    assert!(hit(&node(&"q7Zk".repeat(3000))));
+    assert!(!hit(&node(&"q7Zk\n".repeat(3000)))); // ordinary lines
+    assert!(!hit(&node(&"q7Zk".repeat(20_000)))); // a big bundle
+    assert!(!hit(&node(&"q7Zk".repeat(3000)).replace("child_process", "path")));
+
+    let s = sigs(None);
+    let extension = |manifest: &str, code: &str| {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        for (n, b) in [("ext/manifest.json", manifest), ("ext/background.js", code), ("ext/icon.png", "png"), ("ext/a.css", "x")] {
+            z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, b.as_bytes()).unwrap();
+        }
+        engine::check_bytes(&z.finish().unwrap().into_inner(), "ext.zip", &s, &mut engine::Scanners::new(&s)).iter().filter(|f| f.name.contains("Browser extension")).count()
+    };
+    let (all, hidden) = (r#"{"manifest_version": 3, "permissions": ["cookies"], "host_permissions": ["<all_urls>"]}"#, "var _0xab12 = 1;".repeat(300));
+    assert_eq!(extension(all, &hidden), 1);
+    assert_eq!(extension(all, "chrome.cookies.getAll({})"), 0);
+    assert_eq!(extension(&all.replace("<all_urls>", "https://example.com/*"), &hidden), 0);
+}
+
+/// Small files built to use up all memory: without the limits each of these aborts the whole program.
+#[test]
+fn small_files_cannot_fill_memory() {
+    let le = |v: usize| (v as u32).to_le_bytes();
+    // a compound file whose sector list points at itself
+    let mut ole = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1".to_vec();
+    ole.resize(4096, 0xff);
+    ole[0x1e..0x22].copy_from_slice(&[12, 0, 6, 0]);
+    ole[0x44..0x48].copy_from_slice(&le(0));
+    ole.resize(12288, 0);
+    crate::docs::ole_streams(&ole);
+    // lists of character codes that never close
+    crate::script::payloads(&b"fromcharcode(1,2,".repeat(1 << 19));
+    // one long string named by very many table rows
+    let pool: Vec<u8> = [0u16, 0, 0, 1, 16, 0].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let n = 125_000;
+    let table = [[1, 0].repeat(n), [2, 0x80].repeat(n), [1, 0].repeat(n), [0, 0].repeat(n)].concat();
+    crate::docs::check_msi(&[("!_StringPool".into(), pool), ("!_StringData".into(), vec![b'a'; 1 << 20]), ("!CustomAction".into(), table)]);
+    // 512 DLL entries sharing one table of 8192 functions
+    let mut pe = vec![0u8; 0x2000];
+    for (at, v) in [(0, &b"MZ"[..]), (0x3c, &le(0x40)), (0x40, b"PE\0\0"), (0x44, &[0x4c, 1, 1, 0]), (0x54, &[224, 0]), (0x58, &[0x0b, 1]), (0x58 + 92, &le(16)),
+        (0x58 + 104, &le(0x1000)), (0x58 + 108, &le(0x4000)), (0x138, b".text"), (0x140, &le(0x20000)), (0x144, &le(0x1000)), (0x148, &le(0x20000)), (0x14c, &le(0x2000)), (0x15c, &le(0x6000_0020))] {
+        pe[at..at + v.len()].copy_from_slice(v);
+    }
+    let mut s = vec![0u8; 0x20000];
+    for o in (0..512).map(|i| i * 20) {
+        for (at, v) in [(0, 0x5000), (12, 0x4000), (16, 0x5000)] { s[o + at..o + at + 4].copy_from_slice(&le(v)) }
+    }
+    s[0x3000..0x3200].fill(b'a');
+    s[0x4000..0xc000].copy_from_slice(&le(0x4000).repeat(8192));
+    pe.extend(s);
+    assert_eq!(engine::pe_imports(&pe, &engine::pe_sections(&pe)).len(), 65_536);
+}

@@ -619,7 +619,7 @@ fn udf_files(data: &[u8]) -> Vec<(String, Vec<u8>)> {
                 for ad in ads.chunks_exact(if t == 0 { 8 } else { 16 }) {
                     let (len, pos) = (u32at(ad, 0) & 0x3fff_ffff, u32at(ad, 4));
                     if let Some(x) = (part + pos).checked_mul(UDF_SECTOR).and_then(|o| data.get(o..(o + len).min(data.len()))) {
-                        v.extend_from_slice(x);
+                        v.extend_from_slice(&x[..x.len().min(size - v.len())]);
                     }
                     if v.len() >= size { break }
                 }
@@ -782,6 +782,7 @@ pub fn ole_streams(data: &[u8]) -> Vec<(String, Vec<u8>)> {
         d = u32at(sec, ss - 4);
         hops += 1;
     }
+    fat_secs.truncate(data.len() / ss + 1); // a crafted list names the same sector over and over
     let fat: Vec<u32> = fat_secs.iter().filter_map(|&s| sector(s)).flat_map(|sec| sec.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()))).collect();
     let chain = |start: u32, cap: usize| {
         let (mut v, mut s, mut n) = (vec![], start, 0);
@@ -856,18 +857,21 @@ fn msi_actions(streams: &[(String, Vec<u8>)]) -> Vec<(u16, String)> {
     let typed = |rows: usize| (0..rows).all(|r| table[rows * refs + r * 2 + 1] & 0x80 != 0);
     let Some(row) = [3 * refs + 2, 3 * refs + 6].into_iter().find(|w| table.len() % w == 0 && typed(table.len() / w)) else { return vec![] };
     let rows = table.len() / row;
-    (0..rows).map(|r| {
+    (0..rows.min(4096)).map(|r| {
         let (t, s) = (rows * refs + r * 2, rows * (refs + 2) + r * refs);
         let source = table[s..s + refs].iter().rev().fold(0, |n, &b| n << 8 | b as usize);
-        (u16::from_le_bytes([table[t], table[t + 1]]) & 63, strings.get(source).map_or(String::new(), |b| String::from_utf8_lossy(b).into_owned()))
+        (u16::from_le_bytes([table[t], table[t + 1]]) & 63, strings.get(source).map_or(String::new(), |b| String::from_utf8_lossy(&b[..b.len().min(1024)]).into_owned()))
     }).collect()
 }
 
 /// Installers that are only a wrapper: none of the 759 custom actions in 71 clean installers does either.
 pub fn check_msi(streams: &[(String, Vec<u8>)]) -> Vec<String> {
     let (acts, has) = (msi_actions(streams), |n: &str| streams.iter().any(|s| s.0 == n));
-    let mut out = vec![];
+    let (mut out, mut seen) = (vec![], std::collections::HashSet::new());
     for (kind, source) in acts.iter().filter(|a| matches!(a.0, 5 | 6)) { // JScript and VBScript kept in the Binary table, with no extension
+        if !seen.insert((kind, source)) {
+            continue;
+        }
         let Some((_, code)) = streams.iter().find(|s| s.0.strip_prefix("Binary.") == Some(source)) else { continue };
         out.extend(crate::script::check(code));
         out.extend(crate::script::tricks(code, if *kind == 5 { ".js" } else { ".vbs" }));
@@ -925,6 +929,9 @@ pub fn vba_autorun(data: &[u8]) -> bool {
         let at = from + i;
         if at >= 3 && data[at - 3] == 1 {
             text.extend(ovba(&data[at - 3..]));
+        }
+        if text.len() > data.len() + (32 << 20) {
+            break; // containers nested in containers: no real project has this much code
         }
         from = at + 1;
     }
