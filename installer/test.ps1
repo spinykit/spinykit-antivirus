@@ -27,14 +27,14 @@ function Wait-For([scriptblock]$cond, $seconds = 60) {
     for ($i = 0; $i -lt $seconds * 2 -and -not (& $cond); $i++) { Start-Sleep -Milliseconds 500 }
     [bool](& $cond)
 }
-# Freezes a setup or uninstall file for good once the program it unpacks runs, as the app does when it is ended while
-# it checks that file
+# Freezes a setup or uninstall file for good just before it closes the app, as when the app is ended while it checks that
+# file. Not sooner: the unpacked program talks to it while starting, and an app that still runs would let it go on
 Add-Type -Namespace Test -Name Nt -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h);'
-function Freeze($p, $name) {
-    # quickly: the freeze must come before the unpacked program wakes it
+function Freeze($p, $name, $when, $wait = 0) {
     $h = $p.Handle
     $until = (Get-Date).AddSeconds(30)
-    while (-not ($child = Get-Process SpinykitSetup.tmp, _unins*, _iu* -ErrorAction Ignore) -and (Get-Date) -lt $until) { }
+    while (-not ($child = Get-Process $when -ErrorAction Ignore) -and (Get-Date) -lt $until) { }
+    Start-Sleep -Milliseconds $wait
     Check "$name`: its first program is frozen" ($child -and [Test.Nt]::NtSuspendProcess($h) -eq 0)
 }
 function Autostart { (Get-ItemProperty $run).Spinykit }
@@ -47,13 +47,13 @@ function Install($setup, $name, [switch]$frozen) {
     Start-Sleep 5
     # -NoNewWindow starts it directly: through the shell, the mark opens a prompt that nobody here can click
     $p = Start-Process $copy -PassThru -NoNewWindow -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$env:RUNNER_TEMP\setup-$name.log`""
-    if ($frozen) { Freeze $p $name }
+    if ($frozen) { Freeze $p $name SpinykitSetup.tmp 500 }
     $done = $p.WaitForExit(300000)
     Check "$name`: setup finishes with code 0" ($done -and $p.ExitCode -eq 0)
 }
 function Uninstall($name) {
     $p = Start-Process "$app\unins000.exe" -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$env:RUNNER_TEMP\setup-$name.log`""
-    Freeze $p $name
+    Freeze $p $name taskkill
     Check "$name`: finishes" $p.WaitForExit(120000)
     Check "$name`: app stopped" (Wait-For { -not (Get-Process spinykit -ErrorAction Ignore) } 10)
     Check "$name`: program folder gone" (Wait-For { -not (Test-Path $app) } 10)
