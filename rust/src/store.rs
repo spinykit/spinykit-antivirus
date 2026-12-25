@@ -24,8 +24,14 @@ pub fn read_json(path: &Path) -> Value {
 pub fn write_json(path: &Path, value: &Value) -> io::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap())?;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, value.to_string())?;
+    write_all(std::fs::File::create(&tmp)?, value.to_string().as_bytes())?;
     std::fs::rename(tmp, path)
+}
+
+/// Written and on the disk: without the flush a power cut can leave a file of the right size full of zeros.
+fn write_all(mut f: std::fs::File, data: &[u8]) -> io::Result<()> {
+    io::Write::write_all(&mut f, data)?;
+    f.sync_all()
 }
 
 // --- quarantine: files are stored XOR-scrambled so they can't run or be opened ------------
@@ -35,17 +41,30 @@ fn scramble(data: &mut [u8], v2: bool) {
     if v2 { crate::update::scramble(data) } else { data.iter_mut().for_each(|b| *b ^= 0x5A) }
 }
 
+/// The file a finding names. Findings are text: a name that is no valid Unicode has U+FFFD in it there and is
+/// looked up in its folder.
+fn named(shown: &str) -> PathBuf {
+    let p = PathBuf::from(shown);
+    if !shown.contains('\u{fffd}') || p.exists() {
+        return p;
+    }
+    let found = p.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten()
+        .find(|e| Some(e.file_name().to_string_lossy().as_ref()) == p.file_name().and_then(|n| n.to_str()));
+    found.map_or(p, |e| e.path())
+}
+
 /// Moves a file into quarantine. For a finding inside an archive ("a.zip > x.exe") the whole archive moves.
+/// The original goes last, after our copy and its record are on the disk: a full disk or a crash never loses it.
 /// shortcut: reads the whole file into memory; fine for malware-sized files, stream it if huge files show up.
 pub fn quarantine(path: &str, reason: &str, qdir: &Path) -> io::Result<String> {
     let real = path.split(" > ").next().unwrap_or(path);
-    let mut data = std::fs::read(real)?;
-    let digest = hex::encode(Sha256::digest(&data));
-    let qid = format!("{}-{}", (now() * 1000.0) as u64, &digest[..12]);
-    std::fs::create_dir_all(qdir)?;
-    let size = data.len();
-    scramble(&mut data, true);
-    std::fs::write(qdir.join(format!("{qid}.bin")), &data)?;
+    let file_path = named(real);
+    let name = file_path.file_name().unwrap_or_default().to_string_lossy();
+    let cant = || io::Error::other(format!("Could not move {name}: close any program using it and try again"));
+    let system = || io::Error::other(format!("{name} is in the Windows folder, so it stays where it is"));
+    if in_windows(&std::fs::canonicalize(&file_path).unwrap_or_else(|_| file_path.clone())) {
+        return Err(system());
+    }
     // a running copy would keep the file locked and do harm: stop it (only processes that are this very file)
     let me = std::process::id();
     for (exe, pids) in crate::sys::running_programs() {
@@ -53,20 +72,41 @@ pub fn quarantine(path: &str, reason: &str, qdir: &Path) -> io::Result<String> {
             pids.into_iter().filter(|&p| p != me).for_each(|p| { crate::sys::kill(p); });
         }
     }
+    // one handle from here to the delete: a link swapped in on the way can't put another file in its place
+    let mut file = crate::sys::open_to_delete(&file_path).map_err(|e| if e.kind() == io::ErrorKind::NotFound { e } else { cant() })?;
+    if crate::sys::final_path(&file).is_some_and(|p| in_windows(&p)) {
+        return Err(system());
+    }
+    let mut data = vec![];
+    data.try_reserve_exact(file.metadata()?.len() as usize)?;
+    io::Read::read_to_end(&mut file, &mut data)?;
+    let digest = hex::encode(Sha256::digest(&data));
+    let qid = format!("{}-{}", (now() * 1000.0) as u64, &digest[..12]);
+    std::fs::create_dir_all(qdir)?;
+    let size = data.len();
+    scramble(&mut data, true);
+    write_all(std::fs::File::create_new(qdir.join(format!("{qid}.bin")))?, &data).inspect_err(|_| forget(&qid, qdir))?;
     // so it doesn't come back after a restart; kept to put back on restore (or now, if the move fails)
     let autostart = crate::sys::remove_autostart_of(Path::new(real));
-    if std::fs::remove_file(real).is_err() {
+    let record = write_json(&qdir.join(format!("{qid}.json")),
+               &json!({"path": real, "reason": reason, "time": now(), "size": size, "sha256": digest, "autostart": autostart, "v": 2}));
+    if record.is_err() || !crate::sys::delete_open(&file) {
         for (root, key, name, cmd) in &autostart {
             crate::sys::add_autostart(root, key, name, cmd);
         }
         // in use or no permission: keep the original, drop our copy
-        let _ = std::fs::remove_file(qdir.join(format!("{qid}.bin")));
-        let name = Path::new(real).file_name().unwrap_or_default().to_string_lossy();
-        return Err(io::Error::other(format!("Could not move {name}: close any program using it and try again")));
+        forget(&qid, qdir);
+        record?;
+        return Err(cant());
     }
-    write_json(&qdir.join(format!("{qid}.json")),
-               &json!({"path": real, "reason": reason, "time": now(), "size": size, "sha256": digest, "autostart": autostart, "v": 2}))?;
     Ok(qid)
+}
+
+/// Inside the Windows folder, except where every program may put files.
+fn in_windows(real: &Path) -> bool {
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    std::fs::canonicalize(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).is_ok_and(|windows|
+        low(real).starts_with(low(&windows)) && !["Temp", "Tasks"].iter().any(|d| low(real).starts_with(low(&windows.join(d)))))
 }
 
 pub fn list_quarantine(qdir: &Path) -> Vec<Value> {
@@ -89,11 +129,6 @@ pub fn restore(qid: &str, qdir: &Path, ignore_file: &Path) -> io::Result<String>
         return Err(io::Error::other("Quarantine item not found"));
     };
     let mut target = PathBuf::from(path);
-    if target.exists() {
-        let stem = target.file_stem().unwrap_or_default().to_string_lossy().to_string();
-        let ext = target.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-        target.set_file_name(format!("{stem} (restored){ext}"));
-    }
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -102,7 +137,21 @@ pub fn restore(qid: &str, qdir: &Path, ignore_file: &Path) -> io::Result<String>
     if hex::encode(Sha256::digest(&data)) != sha {
         return Err(io::Error::other("Quarantined copy is damaged (another program may have changed it); not restored"));
     }
-    std::fs::write(&target, data)?;
+    // never over a file that is there: "a.exe", "a (restored).exe", "a (restored 2).exe"...
+    let (stem, ext) = (target.file_stem().unwrap_or_default().to_string_lossy().to_string(),
+                       target.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default());
+    let mut n = 0;
+    let file = loop {
+        match std::fs::File::create_new(&target) {
+            Err(e) if n < 1000 && (e.kind() == io::ErrorKind::AlreadyExists || target.is_dir()) => {
+                n += 1;
+                target.set_file_name(if n == 1 { format!("{stem} (restored){ext}") } else { format!("{stem} (restored {n}){ext}") });
+            }
+            f => break f?,
+        }
+    };
+    // disk full: no half file stays behind, the quarantined copy does
+    write_all(file, &data).inspect_err(|_| { let _ = std::fs::remove_file(&target); })?;
     for e in meta["autostart"].as_array().into_iter().flatten() {
         if let (Some(root), Some(key), Some(name), Some(cmd)) = (e[0].as_str(), e[1].as_str(), e[2].as_str(), e[3].as_str()) {
             crate::sys::add_autostart(root, key, name, cmd);

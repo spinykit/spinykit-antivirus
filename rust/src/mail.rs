@@ -2,6 +2,8 @@
 //! nested multipart, attached messages) so attachments get scanned like archive members and text parts reach the
 //! normalizer. A real Outlook .msg (OLE, binary) isn't parsed.
 
+use std::borrow::Cow;
+
 pub const MAIL_EXT: &[&str] = &[".eml", ".msg", ".mbox"];
 const MAX_PARTS: usize = 256; // per file, mbox included
 const MAX_NEST: u32 = 8; // multipart / attached-message depth
@@ -58,24 +60,25 @@ fn entity(h: &[(String, String)], body: &[u8], depth: u32, out: &mut Vec<Part>) 
         return;
     }
     let body = match get("content-transfer-encoding").map(|e| e.trim().to_ascii_lowercase()).as_deref() {
-        Some("base64") => base64(body),
-        Some("quoted-printable") => qp(body),
-        _ => body.to_vec(),
+        Some("base64") => Cow::Owned(base64(body)),
+        Some("quoted-printable") => Cow::Owned(qp(body)),
+        _ => Cow::Borrowed(body), // attached messages nest: no copy per level
     };
     if ctype == "message/rfc822" {
         return message(&body, depth + 1, out);
     }
     let name = get("content-disposition").and_then(|d| param(d, "filename")).or_else(|| param(full, "name")).map(|n| words(&n));
-    out.push(Part { name, ctype, body });
+    out.push(Part { name, ctype, body: body.into_owned() });
 }
 
 // headers end at the first empty line
 fn split_head(data: &[u8]) -> (&[u8], &[u8]) {
+    const MAX_HEAD: usize = 1 << 20; // no mail server takes headers this long; as parsed lines they would fill the memory
     let crlf = data.windows(4).position(|w| w == b"\r\n\r\n").map(|i| (i, i + 4));
     let lf = data.windows(2).position(|w| w == b"\n\n").map(|i| (i, i + 2));
     match crlf.into_iter().chain(lf).min() {
-        Some((a, b)) => (&data[..a], &data[b..]),
-        None => (data, &[]),
+        Some((a, b)) => (&data[..a.min(MAX_HEAD)], &data[b..]),
+        None => (&data[..data.len().min(MAX_HEAD)], &[]),
     }
 }
 
@@ -144,7 +147,8 @@ fn words(s: &str) -> String {
 
 /// Bodies between `--boundary` lines, up to `--boundary--` (or the end, if it's cut off).
 fn split_multipart<'a>(body: &'a [u8], boundary: &[u8]) -> Vec<&'a [u8]> {
-    let delim = [b"--", boundary].concat();
+    // compared at every byte of the body: a boundary is 70 characters at most, of a longer one the start is enough
+    let delim = [b"--", &boundary[..boundary.len().min(256)]].concat();
     let mut marks = vec![]; // (start of the delimiter line, start of the part after it, closing?)
     let mut i = 0;
     while let Some(p) = body[i..].windows(delim.len()).position(|w| w == delim.as_slice()).map(|p| p + i) {

@@ -40,7 +40,7 @@ pub fn members(data: &[u8]) -> Option<(&'static str, Vec<(String, Vec<u8>)>)> {
         .or_else(|| dotnet_bundle(data).map(|f| (".netbundle", f)))
         .or_else(|| nsis(data).map(|f| (".nsis", f)))
         // IExpress packages and WiX custom-action DLLs (SfxCA) carry a cabinet with the real program
-        .or_else(|| (0..data.len().min(BUDGET)).filter(|&i| data[i..].starts_with(b"MSCF\0\0\0\0")).find_map(|i| cab(&data[i..])).map(|f| (".cab", f)))
+        .or_else(|| (0..data.len().min(BUDGET)).filter(|&i| data[i..].starts_with(b"MSCF\0\0\0\0")).take(64).find_map(|i| cab(&data[i..])).map(|f| (".cab", f)))
 }
 
 // --- Cabinet -------------------------------------------------------------------------------
@@ -64,7 +64,8 @@ fn cab(c: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         p = strz(p)?.1; // previous/next cabinet and disk names
     }
     let mut folders = vec![];
-    let mut left = BUDGET;
+    // folders never share data: `fresh` input bytes are left, so many folders over the same blocks end soon
+    let (mut left, mut fresh) = (BUDGET, c.len());
     for _ in 0..nfolders.min(MAX_FILES) {
         let (mut q, blocks, kind, window) = (le32(c, p)?, u16at(p + 4)?, u16at(p + 6)? & 0xf, u16at(p + 6)? >> 8 & 0x1f);
         p += 8 + folder_res;
@@ -73,7 +74,8 @@ fn cab(c: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
             let (mut input, mut total) = (vec![], 0);
             for _ in 0..blocks {
                 let (Some(n), Some(u)) = (u16at(q + 4), u16at(q + 6)) else { break };
-                let Some(raw) = c.get(q + 8 + data_res..q + 8 + data_res + n) else { break };
+                let Some(raw) = c.get(q + 8 + data_res..q + 8 + data_res + n).filter(|_| n + 8 <= fresh) else { break };
+                fresh -= n + 8;
                 input.extend(raw);
                 total += u;
                 q += 8 + data_res + n;
@@ -82,7 +84,8 @@ fn cab(c: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         }
         for _ in 0..if kind == 3 { 0 } else { blocks } {
             let (Some(n), true) = (u16at(q + 4), matches!(kind, 0 | 1) && out.len() < left) else { break };
-            let Some(raw) = c.get(q + 8 + data_res..q + 8 + data_res + n) else { break };
+            let Some(raw) = c.get(q + 8 + data_res..q + 8 + data_res + n).filter(|_| n + 8 <= fresh) else { break };
+            fresh -= n + 8;
             q += 8 + data_res + n;
             if kind == 0 {
                 out.extend(raw);
@@ -97,16 +100,20 @@ fn cab(c: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
             }
             let w = win.len();
             out.extend(&d[w..]);
+            if d.len() < w + 32768 {
+                break; // only a folder's last block is short
+            }
         }
         left = left.saturating_sub(out.len());
         folders.push(out);
     }
-    let (mut out, mut p) = (vec![], files_at);
+    let (mut out, mut p, mut left) = (vec![], files_at, BUDGET);
     for _ in 0..nfiles.min(MAX_FILES) {
         let (size, off, folder) = (le32(c, p)?, le32(c, p + 4)?, u16at(p + 8)?);
         let (name, next) = strz(p + 16)?;
         p = next;
-        if let Some(b) = folders.get(folder).and_then(|f| f.get(off..off + size)) {
+        if let Some(b) = folders.get(folder).and_then(|f| f.get(off..off + size)).filter(|_| size <= left) {
+            left -= size;
             out.push((String::from_utf8_lossy(name).replace('\\', "/"), b.to_vec()));
         }
     }
@@ -218,7 +225,7 @@ fn lzx(input: &[u8], size: usize, window: u32) -> Vec<u8> {
         base[i] = base[i - 1] + (1 << extra[i - 1]);
     }
     let mut b = Bits { d: input, p: 0, buf: 0, n: 0 };
-    let mut out: Vec<u8> = Vec::with_capacity(size);
+    let mut out: Vec<u8> = vec![]; // `size` is only what the file claims
     let e8_size = if b.read(1) == 1 { (b.read(16) << 16 | b.read(16)) as i64 } else { 0 };
     let (mut main_lens, mut len_lens) = (vec![0u8; 256 + slots * 8], vec![0u8; 249]);
     let (mut r, mut e8_started) = ([1usize; 3], false);
@@ -353,7 +360,7 @@ fn pyinstaller(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         let Some(start) = (at + cookie).checked_sub(pkg_len) else { continue };
         let Some(t) = data.get(start + toc..start + toc + toc_len) else { continue };
         let mut out = vec![];
-        let (mut p, mut left) = (0, BUDGET);
+        let (mut p, mut left, mut modules, mut fresh) = (0, BUDGET, BUDGET, data.len()); // entries never share data
         while p + 18 <= t.len() && out.len() < MAX_FILES {
             let size = be32(t, p)?;
             if size < 18 || p + size > t.len() {
@@ -362,12 +369,13 @@ fn pyinstaller(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
             let (pos, clen, ulen, zlib, kind) = (be32(t, p + 4)?, be32(t, p + 8)?, be32(t, p + 12)?, t[p + 16] == 1, t[p + 17]);
             let name: String = String::from_utf8_lossy(&t[p + 18..p + size]).trim_end_matches('\0').replace('\\', "/");
             p += size;
-            let Some(raw) = data.get(start + pos..start + pos + clen) else { continue };
+            let Some(raw) = data.get(start + pos..start + pos + clen).filter(|_| clen <= fresh) else { continue };
+            fresh -= clen;
             let body = if zlib { inflate(raw, true, ulen.min(left)) } else { raw[..raw.len().min(left)].to_vec() };
             left -= body.len();
             match kind {
                 b'o' => {} // runtime options
-                b'z' | b'Z' => out.extend(pyz(&body, &name)),
+                b'z' | b'Z' => out.extend(pyz(&body, &name, &mut modules)),
                 b's' | b'm' | b'M' => out.push((format!("{name}.pyc"), body)),
                 _ => out.push((name, body)),
             }
@@ -384,22 +392,22 @@ fn pyinstaller(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
 
 /// The modules in a PYZ archive ("PYZ\0", pyc magic, TOC offset, zlib-compressed code objects, marshalled TOC
 /// of (name, (type, position, length))). Names come from the TOC; a module it doesn't name gets its number.
-fn pyz(b: &[u8], archive: &str) -> Vec<(String, Vec<u8>)> {
+fn pyz(b: &[u8], archive: &str, left: &mut usize) -> Vec<(String, Vec<u8>)> {
     let mut out = vec![];
     if !b.starts_with(b"PYZ\0") {
         return out;
     }
     let Some(toc) = be32(b, 8).filter(|&t| t <= b.len()) else { return out };
     let names = pyz_names(&b[toc..]);
-    let (mut p, mut left) = (12, BUDGET);
-    while p < toc && out.len() < MAX_FILES && left > 0 {
+    let mut p = 12;
+    while p < toc && out.len() < MAX_FILES && *left > 0 {
         let mut d = flate2::bufread::ZlibDecoder::new(&b[p..toc]);
         let mut body = vec![];
-        if (&mut d).take(left as u64).read_to_end(&mut body).is_err() || d.total_in() == 0 {
+        if (&mut d).take(*left as u64).read_to_end(&mut body).is_err() || d.total_in() == 0 {
             break;
         }
         let name = names.get(&p).cloned().unwrap_or_else(|| format!("module{}", out.len() + 1));
-        left -= body.len();
+        *left -= body.len();
         out.push((format!("{archive}/{}.pyc", name.replace('.', "/")), body));
         p += d.total_in() as usize;
     }
@@ -454,7 +462,8 @@ fn asar(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         return None;
     }
     let (header, json_len) = (le32(data, 4)?, le32(data, 12)?);
-    let json = data.get(16..16 + json_len).filter(|j| j.starts_with(b"{\"files\""))?;
+    // parsed JSON takes many times its size in memory; big apps have headers of a few MB
+    let json = data.get(16..16 + json_len).filter(|j| j.len() <= 32 << 20 && j.starts_with(b"{\"files\""))?;
     let tree: serde_json::Value = serde_json::from_slice(json).ok()?;
     let base = 8 + header;
     let mut out = vec![];
@@ -520,14 +529,15 @@ fn dotnet_bundle(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     if major >= 2 {
         p += 8 * 4 + 8;
     }
-    let (mut out, mut left) = (vec![], BUDGET);
+    let (mut out, mut left, mut fresh) = (vec![], BUDGET, data.len()); // files never share data
     for _ in 0..count.min(MAX_FILES) {
         let (off, size) = (le64(data, p)?, le64(data, p + 8)?);
         p += 16;
         let packed = if major >= 6 { let c = le64(data, p)?; p += 8; c } else { 0 };
         p += 1; // type: assembly, native, deps.json, runtimeconfig, symbols
         let name = net_str(data, &mut p)?.replace('\\', "/");
-        let raw = data.get(off..off.saturating_add(if packed > 0 { packed } else { size.min(left) })).unwrap_or(&[]);
+        let raw = data.get(off..off.saturating_add(if packed > 0 { packed } else { size.min(left) })).filter(|r| r.len() <= fresh).unwrap_or(&[]);
+        fresh -= raw.len();
         let body = if packed > 0 { inflate(raw, false, size.min(left)) } else { raw.to_vec() };
         left -= body.len();
         out.push((name, body));

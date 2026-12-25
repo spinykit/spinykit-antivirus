@@ -141,10 +141,14 @@ fn unrelocate(out: &mut [u8], add: u64, rvamin: u32, w: usize) {
     if rvamin < 4 { return }
     let be = |b: &[u8], o: usize| b.get(o..o + w).map(|b| b.iter().fold(0u64, |a, &x| a << 8 | x as u64));
     let mut best: Option<Vec<usize>> = None;
+    let mut work = 0; // bytes read as lists: real programs have few starts, a made-up tail is nothing but starts
     // the list follows the zero-padded import data; seen within the last few KB, searched in the last 256 KB
     for s in out.len().saturating_sub(256 << 10).max(1)..out.len() {
         if out[s - 1] != 0 || out[s] == 0 { continue }
-        let Some((pos, _)) = reloc_positions(&out[s..], rvamin) else { continue };
+        let list = reloc_positions(&out[s..], rvamin);
+        work += list.as_ref().map_or(out.len() - s, |l| l.1);
+        if work > 64 << 20 { break }
+        let Some((pos, _)) = list else { continue };
         // import slots are blank until the stub fills them, so some addresses read 0; most must not
         let set = pos.iter().filter(|&&p| be(out, p).is_some_and(|v| v > 0)).count();
         // an address may also point into the PE header before UPX0: a negative offset, wrapped

@@ -7,6 +7,8 @@ mod clamyara;
 mod bundles;
 mod docs;
 mod engine;
+#[cfg(test)]
+mod fuzz_tests;
 mod mail;
 mod model;
 mod script;
