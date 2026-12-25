@@ -54,7 +54,8 @@ function Install($setup, $name, [switch]$frozen) {
 function Uninstall($name) {
     $p = Start-Process "$app\unins000.exe" -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$env:RUNNER_TEMP\setup-$name.log`""
     Freeze $p $name taskkill
-    Check "$name`: finishes" $p.WaitForExit(120000)
+    # the unpacked program goes on deleting for a moment after the first one ends
+    Check "$name`: finishes" ($p.WaitForExit(120000) -and (Wait-For { -not (Get-Process _unins*, _iu* -ErrorAction Ignore) }))
     Check "$name`: app stopped" (Wait-For { -not (Get-Process spinykit -ErrorAction Ignore) } 10)
     Check "$name`: program folder gone" (Wait-For { -not (Test-Path $app) } 10)
     Check "$name`: Start menu entry gone" (-not (Test-Path (Split-Path $startMenu)))
