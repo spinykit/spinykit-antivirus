@@ -134,6 +134,14 @@ begin
   if CurUninstallStep <> usPostUninstall then
     exit;
   Data := ExpandConstant('{localappdata}\Spinykit');
+  // the window's browser processes end a moment after the app and hold their files until then
+  for Code := 1 to 40 do
+  begin
+    DelTree(Data + '\webview', True, True, True);
+    if not DirExists(Data + '\webview') then
+      break;
+    Sleep(250);
+  end;
   Keep := FindFirst(Data + '\quarantine\*.bin', F);
   if Keep then
   begin
