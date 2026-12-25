@@ -82,13 +82,14 @@ Check 'install: starts with Windows' ((Autostart) -eq "`"$exe`" --minimized")
 # "1": as a download. Any unsigned download is "suspicious", so for the installer only a threat is a failure
 "1$new", "0$exe" | Set-Content "$env:RUNNER_TEMP\check.txt"
 cmd /c "`"$exe`" --check < `"$env:RUNNER_TEMP\check.txt`" > `"$env:RUNNER_TEMP\found.json`""
-$found = Get-Content "$env:RUNNER_TEMP\found.json" -Raw
-Write-Host $found
-$rows = $found | ConvertFrom-Json -NoEnumerate
-$setupRow = $rows.Where({ $_[0] -eq $new })[0] # rows come in any order
-$exeRow = $rows.Where({ $_[0] -eq $exe })[0]
-Check 'Spinykit sees no threat in its own installer' ($setupRow -and -not ($setupRow[2] | Where-Object { $_[0] -eq 'threat' }))
-Check 'Spinykit finds nothing in its own program' ($exeRow -and $exeRow[2].Count -eq 0)
+$found = Get-Content "$env:RUNNER_TEMP\found.json"
+Write-Host ($found -join "`n")
+# a finished file is a line [its number in check.txt, sha256, findings]; no sha256 if it could not be read. Any order
+$rows = @($found -like '[[]*' | ForEach-Object { ConvertFrom-Json $_ -NoEnumerate })
+$setupRow = $rows.Where({ $_[0] -eq 0 })[0]
+$exeRow = $rows.Where({ $_[0] -eq 1 })[0]
+Check 'Spinykit sees no threat in its own installer' ($setupRow -and $setupRow[1] -and -not ($setupRow[2] | Where-Object { $_[0] -eq 'threat' }))
+Check 'Spinykit finds nothing in its own program' ($exeRow -and $exeRow[1] -and $exeRow[2].Count -eq 0)
 
 '{"on_threat":"quarantine","keep_days":90,"daily":false,"welcomed":true}' | Set-Content "$data\settings.json"
 $p = Start-App 'install'
