@@ -67,7 +67,75 @@ pub fn no_sigs() -> Sigs {
 pub fn check(data: &[u8], name: &str, sigs: &Sigs, scanner: &mut engine::Scanners) {
     engine::check_bytes(data, name, sigs, scanner);
     // also under the limits a scan does not reach for this file
-    let _ = (mail::parts(data), docs::embedded(data), bundles::members(data));
+    let _ = (mail::parts(data), docs::embedded(data), bundles::members(data), crate::script::injected(data));
+}
+
+fn damage(good: &[u8], cut: bool, rnd: &mut impl FnMut(usize) -> usize) -> Vec<u8> {
+    let mut bad = good.to_vec();
+    if cut {
+        bad.truncate(rnd(good.len()));
+        return bad;
+    }
+    for _ in 0..1 + rnd(4) {
+        // sizes, offsets and counts live near the start or the end of most formats
+        let at = match rnd(3) { 0 => rnd(good.len().min(600)), 1 => good.len() - 1 - rnd(good.len().min(600)), _ => rnd(good.len()) };
+        match rnd(3) {
+            0 => bad[at] = [0, 0xff, 0x7f, 0x80][rnd(4)],
+            1 => bad[at] ^= 1 << rnd(8),
+            _ => { let end = (at + 4).min(bad.len()); bad[at..end].fill([0, 0xff][rnd(2)]) }
+        }
+    }
+    bad
+}
+
+/// The same with this PC's own files (folders in SPINY_SCAN, separated by ';'), in memory only: 25 of each kind,
+/// 60 damaged copies each. Prints a file before it is tried, so the last line names one that ends the process.
+#[test]
+#[ignore]
+fn damaged_real_files() {
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+    let mut files = vec![];
+    for dir in std::env::var("SPINY_SCAN").expect("SPINY_SCAN").split(';') {
+        for e in walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file()) {
+            if !e.metadata().is_ok_and(|m| (64..400_000).contains(&m.len())) { continue }
+            let n = kinds.entry(engine::ext_of(&e.path().to_string_lossy())).or_default();
+            *n += 1;
+            // every 7th, or the 25 would be neighbours that are all alike
+            if *n % 7 == 1 && *n <= 25 * 7 { files.push(e.into_path()) }
+        }
+    }
+    println!("{} files of {} kinds", files.len(), kinds.len());
+    let mut failed = vec![];
+    for (k, path) in files.into_iter().enumerate() {
+        let Ok(good) = std::fs::read(&path) else { continue };
+        let name = path.to_string_lossy().into_owned();
+        println!("try {name}");
+        let ok = std::panic::catch_unwind(|| guarded(&name.clone(), 400, 120, move || {
+            let sigs = no_sigs();
+            let mut scanner = engine::Scanners::new(&sigs);
+            let mut x = 0x9e37_79b9u32 ^ (k as u32 + 1);
+            let mut rnd = |n: usize| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as usize % n.max(1) };
+            for i in 0..60 { check(&damage(&good, i % 5 == 0, &mut rnd), &name, &sigs, &mut scanner); }
+        }));
+        if ok.is_err() { failed.push(path) }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Scripts that nest as deep as their size allows, or repeat what a rule looks for.
+#[test]
+fn deep_and_repeated_scripts_are_bounded() {
+    for (name, open, mid, close) in [("a.js", "(", "1", ")"), ("a.js", "[", "", "]"), ("a.js", "eval(", "1", ")"), ("a.js", "`${", "1", "}`"),
+        ("a.ps1", "$(", "1", ")"), ("a.ps1", "-join('a','b')", "", ""), ("a.ps1", "[char]65+", "1", ""), ("a.vbs", "Chr(65)&", "1", ""),
+        ("a.vbs", "Execute(", "1", ")"), ("a.bat", "%a:~0,1%", "", ""), ("a.bat", "^", "x", ""), ("a.bat", "set a=%a%%a%\r\n", "%a%", ""),
+        ("a.html", "<div>", "", "</div>"), ("a.html", "<script>", "", "</script>"), ("a.rtf", "{\\rtf1{\\object", "", "}}")] {
+        guarded(&format!("{name} {open}"), 600, 30, move || {
+            let n = 1_000_000 / open.len();
+            let data = [open.repeat(n), mid.into(), close.repeat(n)].concat();
+            let sigs = no_sigs();
+            check(data.as_bytes(), name, &sigs, &mut engine::Scanners::new(&sigs));
+        });
+    }
 }
 
 fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -197,21 +265,7 @@ fn damaged_files_never_crash_or_hang() {
             let mut x = 0x9e37_79b9u32 + k as u32; // the same variants on every run
             let mut rnd = |n: usize| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as usize % n.max(1) };
             for i in 0..2000 {
-                let mut bad = good.clone();
-                if i % 5 == 0 {
-                    bad.truncate(rnd(good.len()));
-                } else {
-                    for _ in 0..1 + rnd(4) {
-                        // sizes, offsets and counts live near the start or the end of most formats
-                        let at = match rnd(3) { 0 => rnd(good.len().min(600)), 1 => good.len() - 1 - rnd(good.len().min(600)), _ => rnd(good.len()) };
-                        match rnd(3) {
-                            0 => bad[at] = [0, 0xff, 0x7f, 0x80][rnd(4)],
-                            1 => bad[at] ^= 1 << rnd(8),
-                            _ => { let end = (at + 4).min(bad.len()); bad[at..end].fill([0, 0xff][rnd(2)]) }
-                        }
-                    }
-                }
-                check(&bad, name, &sigs, &mut scanner);
+                check(&damage(&good, i % 5 == 0, &mut rnd), name, &sigs, &mut scanner);
             }
         });
     }
