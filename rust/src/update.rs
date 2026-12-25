@@ -24,6 +24,12 @@ const BUNDLE_URL: &str = "https://github.com/spinykit/spinykit-antivirus/release
 // MalwareBazaar's newest samples, refreshed hourly by the fresh.yml workflow: hours-old malware is caught by hash
 // well before the next daily bundle
 const FRESH_URL: &str = "https://github.com/spinykit/spinykit-antivirus/releases/download/signatures/fresh.txt.signed";
+/// ClamAV's signatures are GPL-2.0, so they come as files of their own: clamav-<CLAM_FORMAT>.zip and .txt (its version).
+const RELEASE_URL: &str = "https://github.com/spinykit/spinykit-antivirus/releases/download/signatures";
+/// What compiled ClamAV rules depend on: "c13" is the converter's version, bump it when clamyara converts more or the
+/// index changes; "y" is yara-x's. It is in the download's name, so an app never gets rules made for another version.
+const CLAM_FORMAT: &str = "c13-y1.25.0";
+const CLAM_INDEX: [&str; 5] = ["sha256.bin", "md5.bin", "sect.bin", "names.txt", "fp.txt"];
 const BUNDLE_FILES: [&str; 5] = ["hashes.txt", "rules.yrx", "extended.yrx", "extensions.txt", "urlhaus.txt"];
 
 /// Public half of the key the workflows sign with (tools/signing-key.sh makes the pair).
@@ -32,10 +38,14 @@ const SIGNING_KEY: &str = include_str!("bundle.pub.pem");
 const BUNDLED_HASHES: &str = include_str!("../../hashes.txt");
 
 pub fn fetch(url: &str, body: Option<&[u8]>) -> io::Result<Vec<u8>> {
+    fetch_within(url, body, &["--max-time", "300"])
+}
+
+fn fetch_within(url: &str, body: Option<&[u8]>, limits: &[&str]) -> io::Result<Vec<u8>> {
     use std::os::windows::process::CommandExt;
     let curl = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\curl.exe");
     let mut cmd = Command::new(curl);
-    cmd.args(["-sSfL", "--max-time", "300", "-A", "spinykit-antivirus", url]).creation_flags(0x0800_0000)
+    cmd.args(["-sSfL", "-A", "spinykit-antivirus"]).args(limits).arg(url).creation_flags(0x0800_0000)
         .stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
     if body.is_some() {
         cmd.args(["-H", "Content-Type: application/json", "--data-binary", "@-"]).stdin(Stdio::piped());
@@ -107,8 +117,7 @@ fn cvd_version(path: &Path) -> io::Result<String> {
 }
 
 /// Refreshes the ClamAV main/daily databases in <data>/clamav with Cisco's official `cvd` tool (cvdupdate) when
-/// it is installed. shortcut: machines without cvdupdate keep whatever CVDs they have; users need our own
-/// mirror (NEEDS.md #8).
+/// it is installed; other PCs get the ready ClamAV bundle (install_clam).
 fn download_clam(dir: &Path) {
     let cvd = dir.join("clamav");
     let config = cvd.join("config.json");
@@ -217,9 +226,10 @@ pub fn update_signatures(dir: &Path) -> Result<Value, String> {
     // fallback, and what the GitHub workflow does (SPINYKIT_BUILD)
     // a user's own abuse.ch key means: fetch everything here, straight from the sources, with that key
     let own_key = read_json(&dir.join("settings.json"))["abuse_key"].as_str().is_some_and(|k| !k.is_empty());
-    if std::env::var_os("SPINYKIT_BUILD").is_none() && !own_key && Command::new("cvd").arg("--version").output().is_err()
-        && let Ok(meta) = install_bundle(dir) {
-        return Ok(meta);
+    let building = std::env::var_os("SPINYKIT_BUILD").is_some();
+    let own_clam = building || Command::new("cvd").arg("--version").output().is_ok();
+    if !own_clam && !own_key && install_bundle(dir).is_ok() {
+        return Ok(add_clam(dir));
     }
     let mut hashes = std::collections::BTreeSet::from([EICAR.to_string()]);
     for url in HASH_URLS {
@@ -266,7 +276,7 @@ pub fn update_signatures(dir: &Path) -> Result<Value, String> {
     // extended = core + ~2x more rules; manual scans use it instead of core (1 hit on 64k system files in testing)
     let extended = forge("extended").ok().filter(|(r, _)| r.iter().len() > rules.iter().len());
     // ClamAV body/logical signatures: a separate set, loaded only for manual scans (it needs ~800 MB of RAM)
-    download_clam(dir);
+    if own_clam { download_clam(dir) }
 
     let save = |name: &str, bytes: &[u8]| -> Result<(), String> {
         let tmp = dir.join(format!("{name}.tmp"));
@@ -284,10 +294,11 @@ pub fn update_signatures(dir: &Path) -> Result<Value, String> {
     if let Some((ext, _)) = &extended {
         save("extended.yrx", &seal(ext)?)?;
     }
-    // "c2": the converter's version, bump it when clamyara converts more, so the body rules get rebuilt
-    let clam_ver = cvd_version(&dir.join(r"clamav\main.cvd")).and_then(|m| Ok(format!("{m}-{}|c13", cvd_version(&dir.join(r"clamav\daily.cvd"))?)));
+    let clam_ver = cvd_version(&dir.join(r"clamav\main.cvd")).and_then(|m| Ok(format!("{m}-{}|{CLAM_FORMAT}", cvd_version(&dir.join(r"clamav\daily.cvd"))?)));
     let old_meta = read_json(&dir.join("version.json"));
-    let clam = if clam_ver.as_ref().ok().is_some_and(|v| old_meta["clam_body_ver"] == v.as_str()) && body_parts(dir).0 > 0 {
+    let clam = if !own_clam {
+        Err(io::Error::other("no cvdupdate"))
+    } else if clam_ver.as_ref().ok().is_some_and(|v| old_meta["clam_body_ver"] == v.as_str()) && body_parts(dir).0 > 0 {
         Err(io::Error::other("unchanged")) // same ClamAV databases as last time: keep the compiled parts
     } else {
         crate::clamyara::convert(&dir.join("clamav")).and_then(|(src, ok, total)| {
@@ -313,16 +324,19 @@ pub fn update_signatures(dir: &Path) -> Result<Value, String> {
         meta["clam_body_total"] = json!(total);
         meta["clam_body_ver"] = json!(v);
     }
-    match update_clam(dir) {
+    if own_clam { match update_clam(dir) {
         Ok((folder, version, count)) => {
             meta["clam_dir"] = json!(folder);
             meta["clam"] = json!(version);
             meta["clam_count"] = json!(count);
         }
         Err(x) => meta["clam_error"] = json!(x.to_string()), // keep the previous ClamAV index
-    }
+    } }
     write_json(&dir.join("version.json"), &meta).map_err(e)?;
-    Ok(meta)
+    if building && meta["clam_dir"].is_string() && meta["clam_body_ver"].is_string() {
+        pack_clam(dir, &meta)?;
+    }
+    Ok(if own_clam { meta } else { add_clam(dir) })
 }
 
 /// Downloads the daily bundle and swaps its files in, only after the rules in it load.
@@ -357,6 +371,118 @@ fn install_bundle(dir: &Path) -> Result<Value, String> {
     meta["files"] = Value::Object(sig_file_hashes(dir));
     write_json(&dir.join("version.json"), &meta).map_err(|x| x.to_string())?;
     Ok(meta)
+}
+
+/// Writes the ClamAV download, clamav-<CLAM_FORMAT>.zip and .txt, from what an update built (the GitHub workflow only).
+fn pack_clam(dir: &Path, meta: &Value) -> Result<(), String> {
+    let e = |x: io::Error| x.to_string();
+    let ver = meta["clam_body_ver"].as_str().ok_or("no ClamAV rules")?;
+    let index = dir.join(meta["clam_dir"].as_str().ok_or("no ClamAV index")?);
+    let parts = body_parts(dir).0;
+    let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join(format!("clamav-{CLAM_FORMAT}.zip"))).map_err(e)?);
+    let mut add = |name: &str, b: &[u8]| -> Result<(), String> {
+        z.start_file(name, zip::write::SimpleFileOptions::default()).map_err(|x| x.to_string())?;
+        z.write_all(b).map_err(e)
+    };
+    let mut cvd = std::fs::File::open(dir.join(r"clamav\main.cvd")).map_err(e)?;
+    io::Seek::seek(&mut cvd, io::SeekFrom::Start(512)).map_err(e)?;
+    let mut licence = vec![];
+    tar::Archive::new(flate2::read::GzDecoder::new(cvd)).entries().map_err(e)?.flatten()
+        .find(|f| f.path().is_ok_and(|p| p.ends_with("COPYING"))).ok_or("main.cvd has no licence")?.read_to_end(&mut licence).map_err(e)?;
+    add("COPYING", &licence)?;
+    add("SOURCE.txt", format!("ClamAV signatures {}, (C) Cisco Systems, Inc. and contributors, GNU GPL version 2 (see COPYING).\n\
+        Changed by Spinykit: main.cvd and daily.cvd were converted to sorted hash tables and compiled YARA-X rules.\n\
+        Source: the unchanged main.cvd and daily.cvd are next to this file at\n\
+        https://github.com/spinykit/spinykit-antivirus/releases/tag/signatures (original: https://www.clamav.net),\n\
+        the converter is rust/src/clamyara.rs and rust/src/engine.rs in https://github.com/spinykit/spinykit-antivirus\n",
+        meta["clam"].as_str().unwrap_or("")).as_bytes())?;
+    let mut info = json!({"parts": parts});
+    for k in CLAM_META { info[k] = meta[k].clone() }
+    add("version.json", info.to_string().as_bytes())?;
+    for n in CLAM_INDEX {
+        add(n, &std::fs::read(index.join(n)).map_err(e)?)?;
+    }
+    for n in clam_rule_files(parts) { // unsealed: scrambled bytes don't compress
+        add(&n, &unseal(std::fs::read(dir.join(&n)).map_err(e)?))?;
+    }
+    z.finish().map_err(|x| x.to_string())?;
+    std::fs::write(dir.join(format!("clamav-{CLAM_FORMAT}.txt")), ver).map_err(e)
+}
+
+const CLAM_META: [&str; 5] = ["clam", "clam_count", "clam_body", "clam_body_total", "clam_body_ver"];
+
+fn clam_rule_files(parts: usize) -> Vec<String> {
+    (0..parts).map(|i| format!("body-{i}.yrx")).chain(["text.yrx".into(), "member.yrx".into()]).collect()
+}
+
+/// install_clam, best effort: without the download, or offline, the PC keeps the ClamAV signatures it has.
+fn add_clam(dir: &Path) -> Value {
+    let got = install_clam(dir, RELEASE_URL, SIGNING_KEY);
+    let _ = std::fs::remove_dir_all(dir.join("clamav-new"));
+    let mut meta = read_json(&dir.join("version.json"));
+    match got {
+        Ok(_) => { meta.as_object_mut().map(|m| m.remove("clam_error")); }
+        Err(x) => meta["clam_error"] = json!(x),
+    }
+    let _ = write_json(&dir.join("version.json"), &meta);
+    meta
+}
+
+/// Downloads the ClamAV bundle when its version is new or our files are damaged. Everything is unpacked and loaded in
+/// clamav-new first, then swapped in. Ok(false): nothing new.
+fn install_clam(dir: &Path, base: &str, key: &str) -> Result<bool, String> {
+    let e = |x: io::Error| x.to_string();
+    // in memory only: other antivirus programs would take the unscrambled rules for malware on disk
+    let get = |ext: &str| fetch_within(&format!("{base}/clamav-{CLAM_FORMAT}.{ext}.signed"), None,
+        &["--max-time", "900", "--speed-time", "60", "--speed-limit", "1000", "--max-filesize", "400000000"]).map_err(e).and_then(|b| verified(b, key));
+    let latest = String::from_utf8_lossy(&get("txt")?).trim().to_string();
+    let mut meta = read_json(&dir.join("version.json"));
+    if !meta.is_object() {
+        meta = json!({});
+    }
+    let clam_files = || Value::Object(sig_file_hashes(dir).into_iter().filter(|(n, _)| n.starts_with("body-") || n == "text.yrx" || n == "member.yrx").collect());
+    if meta["clam_body_ver"] == latest.as_str() && meta["clam_files"] == clam_files()
+        && Clam::open(&dir.join(meta["clam_dir"].as_str().unwrap_or("-"))).is_ok_and(|c| meta["clam_count"] == c.len()) {
+        return Ok(false);
+    }
+    let mut z = zip::ZipArchive::new(io::Cursor::new(get("zip")?)).map_err(|x| x.to_string())?;
+    let mut read = |name: &str| -> Result<Vec<u8>, String> {
+        const MAX: u64 = 500_000_000;
+        let mut b = vec![];
+        z.by_name(name).map_err(|x| format!("{name}: {x}"))?.take(MAX).read_to_end(&mut b).map_err(e)?;
+        if b.len() as u64 == MAX { Err(format!("{name} is too big")) } else { Ok(b) }
+    };
+    let info: Value = serde_json::from_slice(&read("version.json")?).map_err(|x| x.to_string())?;
+    let parts = info["parts"].as_u64().filter(|n| *n > 0).ok_or("ClamAV bundle has no rules")? as usize;
+    let (stage, index) = (dir.join("clamav-new"), dir.join(r"clamav-new\index"));
+    std::fs::create_dir_all(&index).map_err(e)?;
+    for n in CLAM_INDEX {
+        std::fs::write(index.join(n), read(n)?).map_err(e)?;
+    }
+    if info["clam_count"] != Clam::open(&index).map_err(e)?.len() {
+        return Err("ClamAV index is damaged".into());
+    }
+    let names = clam_rule_files(parts);
+    for n in &names {
+        // written back from the loaded rules: if this processor can't run the bundle's native code, yara-x has just
+        // compiled its own, which every scan would otherwise do again
+        let rules = yara_x::Rules::deserialize(read(n)?).map_err(|x| format!("{n} doesn't load: {x}"))?;
+        std::fs::write(stage.join(n), seal(&rules)?).map_err(e)?;
+    }
+    let folder = format!("clam-{}", (now() * 1000.0) as u64); // a new name each time: a running scan may have the old one mapped
+    std::fs::rename(&index, dir.join(&folder)).map_err(e)?;
+    let swapped = names.iter().try_for_each(|n| std::fs::rename(stage.join(n), dir.join(n)));
+    if swapped.is_ok() {
+        for i in parts.. { // fewer parts than last time: drop the rest
+            if std::fs::remove_file(dir.join(format!("body-{i}.yrx"))).is_err() { break }
+        }
+        for k in CLAM_META { meta[k] = info[k].clone() }
+        meta["clam_dir"] = json!(folder);
+        meta["clam_files"] = clam_files();
+    }
+    meta["files"] = Value::Object(sig_file_hashes(dir)); // also after half a swap, or load_sigs would report malware
+    write_json(&dir.join("version.json"), &meta).map_err(e)?;
+    swapped.map(|_| true).map_err(e)
 }
 
 /// Whether the compiled ClamAV body rules (body-0.yrx, body-1.yrx, ...) are there.
@@ -601,5 +727,152 @@ mod hash_list_tests {
         let csv = format!("# header\n\"2026-11-28 10:00:00\",\"{}\",\"{}\",\"{}\"\n", "B".repeat(64), "c".repeat(32), "d".repeat(40));
         assert_eq!(super::sha256_tokens(&format!("{a}\n{a}f\n")), [a.clone()]); // 65 digits: not a SHA-256
         assert_eq!(super::sha256_tokens(&csv), ["b".repeat(64)]);
+    }
+}
+
+#[cfg(test)]
+mod clam_bundle_tests {
+    use super::*;
+    use p256::{ecdsa::{Signature, SigningKey, signature::Signer}, pkcs8::{EncodePublicKey, LineEnding}};
+
+    fn key(seed: u8) -> SigningKey { SigningKey::from_slice(&[seed; 32]).unwrap() }
+
+    /// What tools/sign.sh writes.
+    fn sign(from: &Path, to: &Path, k: &SigningKey) {
+        let b = std::fs::read(from).unwrap();
+        let sig: Signature = k.sign(&b);
+        std::fs::write(to, [hex::encode(sig.to_der()).as_bytes(), b"\n", &b].concat()).unwrap();
+    }
+
+    /// A build folder like the workflow's, packed: one hash and one body rule, both called `name`.
+    fn build(root: &Path, version: &str, name: &str) -> PathBuf {
+        let d = root.join(format!("build-{version}"));
+        std::fs::create_dir_all(d.join("clamav")).unwrap();
+        for cvd in ["main.cvd", "daily.cvd"] {
+            let mut tb = tar::Builder::new(flate2::write::GzEncoder::new(vec![], flate2::Compression::fast()));
+            for (n, text) in [("COPYING", "GPL 2".to_string()), ("main.hdb", format!("{}:4:{name}\n", "ab".repeat(16)))] {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(text.len() as u64);
+                tb.append_data(&mut h, n, text.as_bytes()).unwrap();
+            }
+            let mut raw = format!("ClamAV-VDB:x:{version}:").into_bytes();
+            raw.resize(512, b' ');
+            raw.extend(tb.into_inner().unwrap().finish().unwrap());
+            std::fs::write(d.join("clamav").join(cvd), raw).unwrap();
+        }
+        save_body_rules(&d, &format!("rule clam_1 {{ meta: clam = \"{name}\" strings: $s0 = \"needle\" condition: $s0 }}\n")).unwrap();
+        let (folder, clam, count) = update_clam(&d).unwrap();
+        pack_clam(&d, &json!({"clam_dir": folder, "clam": clam, "clam_count": count, "clam_body": 1, "clam_body_total": 1,
+            "clam_body_ver": format!("{clam}|{CLAM_FORMAT}")})).unwrap();
+        d
+    }
+
+    fn asset(ext: &str) -> String { format!("clamav-{CLAM_FORMAT}.{ext}") }
+
+    struct Release { root: PathBuf, user: PathBuf, url: String, pem: String }
+
+    impl Release {
+        fn new(test: &str) -> Release {
+            let root = std::env::temp_dir().join(format!("spinykit-clam-{test}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for d in ["user", "release"] { std::fs::create_dir_all(root.join(d)).unwrap() }
+            Release { user: root.join("user"), url: format!("file:///{}", root.join("release").display().to_string().replace('\\', "/")),
+                pem: key(7).verifying_key().to_public_key_pem(LineEnding::LF).unwrap(), root }
+        }
+        fn file(&self, ext: &str) -> PathBuf { self.root.join("release").join(asset(ext) + ".signed") }
+        fn publish(&self, version: &str, name: &str, k: &SigningKey) {
+            let d = build(&self.root, version, name);
+            for ext in ["txt", "zip"] { sign(&d.join(asset(ext)), &self.file(ext), k) }
+        }
+        fn install(&self) -> Result<bool, String> { install_clam(&self.user, &self.url, &self.pem) }
+        /// Names found by body rule and by hash index, and that nothing counts as tampered with.
+        fn finds(&self) -> Vec<String> {
+            let s = load_sigs(&self.user, true);
+            assert!(s.changed.is_empty());
+            let mut hits = crate::engine::engine_hits(b"MZ a needle", ".exe", &s, &mut crate::engine::Scanners::new(&s));
+            hits.retain(|h| h.starts_with("ClamAV"));
+            hits.push(format!("{} hashes", s.clam.map_or(0, |c| c.len())));
+            hits
+        }
+    }
+
+    impl Drop for Release {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+    }
+
+    #[test]
+    fn signed_bundle_is_installed_once() {
+        let r = Release::new("good");
+        r.publish("62", "One", &key(7));
+        for i in 0..3 { std::fs::write(r.user.join(format!("body-{i}.yrx")), "old").unwrap() }
+        assert_eq!(r.install(), Ok(true));
+        assert_eq!(r.finds(), ["ClamAV: One", "2 hashes"]);
+        assert_eq!(body_parts(&r.user).0, 1, "leftover parts are gone");
+        // same version: the zip isn't asked for (it is gone from the release)
+        let zip = std::fs::read(r.file("zip")).unwrap();
+        std::fs::remove_file(r.file("zip")).unwrap();
+        assert_eq!(r.install(), Ok(false));
+        // a damaged file is fetched again although the version is the same
+        std::fs::write(r.file("zip"), zip).unwrap();
+        std::fs::write(r.user.join("body-0.yrx"), "junk").unwrap();
+        assert_eq!(r.install(), Ok(true));
+        assert_eq!(r.finds(), ["ClamAV: One", "2 hashes"]);
+        // a new version replaces it, also while a scan has the old index open
+        let scan = load_sigs(&r.user, true);
+        r.publish("63", "Two", &key(7));
+        assert_eq!(r.install(), Ok(true));
+        drop(scan);
+        assert_eq!(r.finds(), ["ClamAV: Two", "2 hashes"]);
+    }
+
+    #[test]
+    fn bad_downloads_keep_the_old_signatures() {
+        let r = Release::new("bad");
+        assert!(r.install().is_err(), "no such download");
+        r.publish("62", "One", &key(7));
+        assert_eq!(r.install(), Ok(true));
+        let before = std::fs::read(r.user.join("version.json")).unwrap();
+        let refused = |why: &str| {
+            let got = r.install().unwrap_err();
+            assert!(got.contains(why), "{got}");
+            assert_eq!(std::fs::read(r.user.join("version.json")).unwrap(), before);
+            assert_eq!(r.finds(), ["ClamAV: One", "2 hashes"]);
+        };
+        r.publish("63", "Evil", &key(8));
+        refused("wrong signature");
+        let new = build(&r.root, "63", "Two");
+        sign(&new.join(asset("txt")), &r.file("txt"), &key(7)); // only the zip is wrong now
+        refused("wrong signature");
+        std::fs::copy(new.join(asset("zip")), r.file("zip")).unwrap();
+        refused("not signed");
+        sign(&new.join(asset("zip")), &r.file("zip"), &key(7));
+        let whole = std::fs::read(r.file("zip")).unwrap();
+        std::fs::write(r.file("zip"), &whole[..whole.len() / 2]).unwrap();
+        refused("wrong signature");
+        std::fs::remove_file(r.file("zip")).unwrap();
+        refused("clamav-"); // curl's error names the address
+        std::fs::write(r.file("zip"), whole).unwrap();
+        assert_eq!(r.install(), Ok(true));
+        assert_eq!(r.finds(), ["ClamAV: Two", "2 hashes"]);
+    }
+
+    #[test]
+    fn a_connection_that_drops_is_an_error() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", server.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let _ = c.read(&mut [0; 4096]);
+            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nonly the start").unwrap();
+        });
+        assert!(fetch(&url, None).is_err());
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn format_names_the_yara_x_version_in_use() {
+        let lock = include_str!("../Cargo.lock").replace('\r', "");
+        let ver = lock.split("name = \"yara-x\"\nversion = \"").nth(1).unwrap().split('"').next().unwrap();
+        assert!(CLAM_FORMAT.ends_with(&format!("-y{ver}")), "yara-x is {ver} now: change CLAM_FORMAT");
     }
 }
