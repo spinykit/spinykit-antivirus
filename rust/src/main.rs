@@ -558,7 +558,8 @@ impl App {
         let stopped = self.stop.load(Relaxed).then_some("stopped");
         self.js("done", &[json!(n), json!(stopped)]);
         let items = got.into_inner();
-        let threats = items.iter().filter(|i| i[0] == "threat").count();
+        let [threats, suspicious, unchecked] = ["threat", "suspicious", "info"].map(|k| items.iter().filter(|i| i[0] == k).count());
+        let missed = if unchecked > 0 { format!(", {} not checked", plural(unchecked as u64, "file")) } else { String::new() };
         let label = match (what, auto) {
             ("quick", true) => "Daily quick scan".to_string(),
             ("full", true) => "Weekly full scan".into(),
@@ -567,7 +568,7 @@ impl App {
             _ => format!("Scan of {what}"),
         };
         let title = format!("{label} {}", if stopped.is_some() { "stopped" } else { "finished" });
-        let text = format!("{} checked, {}", plural(n, "file"), found_text(threats, items.len() - threats));
+        let text = format!("{} checked, {}{missed}", plural(n, "file"), found_text(threats, suspicious));
         self.notify(&title, &text);
         let summary = format!("{title}: {text}");
         if auto {
@@ -791,8 +792,8 @@ impl App {
                     }
                 }
                 let list = self.handle(found, &mut HashSet::new());
-                let threats = list.iter().filter(|f| f[0] == "threat").count();
-                let summary = format!("USB drive {} checked: {}{missed}", root.display(), found_text(threats, list.len() - threats));
+                let [threats, suspicious] = ["threat", "suspicious"].map(|k| list.iter().filter(|f| f[0] == k).count());
+                let summary = format!("USB drive {} checked: {}{missed}", root.display(), found_text(threats, suspicious));
                 self.alert(list, Some(summary));
             }
         }

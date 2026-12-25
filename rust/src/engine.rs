@@ -52,7 +52,7 @@ pub fn wants_yara(ext: &str, data: &[u8]) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Finding {
-    pub kind: &'static str, // "threat" or "suspicious"
+    pub kind: &'static str, // "threat", "suspicious" or "info" (nothing found: the file could not be checked)
     pub name: String,
     pub path: String,
 }
@@ -330,6 +330,10 @@ impl<'r> Scanners<'r> {
     }
 }
 
+/// A YARA Forge rule that is wrong: it matches scipy's own modules, so every PC with Python for science (and programs
+/// packed with it), and none of the ~1,400 malware samples tried in December 2026.
+const BAD_RULE: &str = "MALPEDIA_Win_Sadbridge_Auto";
+
 fn yara_names(scanner: &mut Scanners, data: &[u8]) -> Vec<String> {
     let mut out = vec![];
     let n = scanner.0.len();
@@ -339,7 +343,7 @@ fn yara_names(scanner: &mut Scanners, data: &[u8]) -> Vec<String> {
         }
         let set = if i == 0 { "yara: rules" } else if i + 1 == n { "yara: behaviour" } else { "yara: clam body" };
         if let Ok(r) = timed(set, || s.scan(data)) {  // timeout or error: not a detection
-            out.extend(r.matching_rules().map(|m| shown_name(&m)));
+            out.extend(r.matching_rules().filter(|m| m.identifier() != BAD_RULE).map(|m| shown_name(&m)));
         }
     }
     out
@@ -1504,22 +1508,34 @@ pub fn scan(paths: impl Iterator<Item = PathBuf> + Send, sigs: &Sigs, cache: Opt
                     let cached = cache.and_then(|c| c.get(&key));
                     let before = cached.clone();
                     let in_dl = key.to_lowercase().starts_with(downloads.as_str());
-                    if let Ok(r) = timed("file: total", || check_file(&p, sigs, &mut scanner, cached, in_dl, ignored, 0)) {
-                        // an unchanged entry is not written again: a repeat scan then writes nothing at all
-                        let dirty = before.as_ref() != Some(&r.0);
-                        if tx.send((p, key, r, dirty)).is_err() {
-                            break;
-                        }
+                    // a file that trips a bug in the scanner is reported and skipped; the scan goes on
+                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if cfg!(test) && key.ends_with("panics.spinytest") { panic!("test") }
+                        timed("file: total", || check_file(&p, sigs, &mut scanner, cached, in_dl, ignored, 0))
+                    }));
+                    let r = match done {
+                        Ok(Ok(r)) => Some(r),
+                        Ok(Err(_)) => continue, // could not be read
+                        Err(_) => { scanner = Scanners::new(sigs); None }
+                    };
+                    // an unchanged entry is not written again: a repeat scan then writes nothing at all
+                    let dirty = r.as_ref().is_some_and(|r| before.as_ref() != Some(&r.0));
+                    if tx.send((p, key, r, dirty)).is_err() {
+                        break;
                     }
                 }
             });
         }
         drop((path_rx, res_tx));
         let mut batch = Vec::new();
-        for (p, key, (entry, found), dirty) in res_rx {
+        for (p, key, result, dirty) in res_rx {
             if stop.load(Relaxed) {
                 continue; // drain so workers can finish
             }
+            let Some((entry, found)) = result else {
+                on_find(finding("info", "Not checked: the scanner could not finish this file", key));
+                continue;
+            };
             let program = EXEC_EXT.contains(&ext_of(&key).as_str());
             on_file(&p, (program && !entry.sha1.is_empty()).then_some(entry.sha1.as_str()));
             found.into_iter().for_each(&mut on_find);

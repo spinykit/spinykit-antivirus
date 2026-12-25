@@ -213,6 +213,26 @@ fn excluded_folder_is_silent() {
 }
 
 #[test]
+fn a_file_that_crashes_the_scanner_does_not_end_the_scan() {
+    let d = tmp();
+    for i in 0..20 { std::fs::write(d.join(format!("{i:02}-panics.spinytest")), "x").unwrap() } // more than there are workers
+    std::fs::write(d.join("zz-bad.bin"), BAD).unwrap();
+    let (mut n, mut found) = (0, vec![]);
+    engine::scan(engine::walk(vec![d.to_path_buf()]), &sigs(None), None, &HashSet::new(), &AtomicBool::new(false), |_, _| n += 1, |f| found.push(f));
+    assert_eq!(n, 1);
+    assert_eq!(found.iter().filter(|f| f.kind == "info" && f.name.starts_with("Not checked")).count(), 20);
+    assert!(found.iter().any(|f| f.kind == "threat" && f.path.ends_with("zz-bad.bin")), "{found:?}");
+}
+
+#[test]
+fn the_rule_that_flags_scipy_is_left_out() {
+    let d = tmp();
+    std::fs::write(d.join("a.pyd"), b"MZ needle").unwrap();
+    let hits = |name: &str| run(&d, &sigs(Some(&format!("rule {name} {{ strings: $a = \"needle\" condition: $a }}"))), None, &HashSet::new()).len();
+    assert_eq!((hits("MALPEDIA_Win_Sadbridge_Auto"), hits("MALPEDIA_Win_Other_Auto")), (0, 1));
+}
+
+#[test]
 fn stop_scans_nothing() {
     let d = tmp();
     std::fs::write(d.join("bad.bin"), BAD).unwrap();
