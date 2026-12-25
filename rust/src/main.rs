@@ -723,7 +723,7 @@ impl App {
                     thaw(pid);
                     continue;
                 }
-                FROZEN.lock().unwrap().remove(&pid); // a threat that could not be stopped stays frozen
+                keep_frozen(pid); // a threat that could not be stopped
                 let program_bad = found.iter().any(|f| !f.name.contains("(command line: "));
                 let moved = stopped && program_bad && exe.starts_with(&home)
                     && store::quarantine(&exe.to_string_lossy(), &found[0].name, &Self::qdir()).is_ok();
@@ -748,7 +748,7 @@ impl App {
         let bad: HashSet<&PathBuf> = results.iter().filter(|(_, _, f)| f.iter().any(|f| f.kind == "threat")).map(|(p, _, _)| p).collect();
         // clean (or the check failed): let the program run on
         for (pid, p) in &late {
-            if bad.contains(p) { FROZEN.lock().unwrap().remove(pid); } else { thaw(*pid) }
+            if bad.contains(p) { keep_frozen(*pid) } else { thaw(*pid) }
         }
         for (path, _, found) in results {
             let found: Vec<_> = found.into_iter().filter(|f| f.kind == "threat").collect();
@@ -999,21 +999,25 @@ fn child_update() -> Option<String> {
 }
 
 /// Programs waiting frozen for their first check.
-static FROZEN: Mutex<std::collections::BTreeSet<u32>> = Mutex::new(std::collections::BTreeSet::new());
+static FROZEN: Mutex<std::collections::BTreeMap<u32, sys::Frozen>> = Mutex::new(std::collections::BTreeMap::new());
 
 fn freeze(pid: u32) {
     let mut frozen = FROZEN.lock().unwrap();
-    if sys::suspend(pid, true) { frozen.insert(pid); }
+    if let Some(f) = sys::freeze(pid) { frozen.insert(pid, f); }
 }
 
 fn thaw(pid: u32) {
-    if FROZEN.lock().unwrap().remove(&pid) { sys::suspend(pid, false); }
+    FROZEN.lock().unwrap().remove(&pid); // dropped: it runs on
+}
+
+fn keep_frozen(pid: u32) {
+    if let Some(f) = FROZEN.lock().unwrap().remove(&pid) { f.keep() }
 }
 
 /// On Quit: lets every waiting program run on, and keeps the lock so none is frozen any more.
 fn thaw_all() {
-    let frozen = FROZEN.lock().unwrap();
-    for pid in frozen.iter() { sys::suspend(*pid, false); }
+    let mut frozen = FROZEN.lock().unwrap();
+    frozen.clear();
     std::mem::forget(frozen);
 }
 

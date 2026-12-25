@@ -178,10 +178,55 @@ unsafe extern "system" {
     fn NtResumeProcess(h: HANDLE) -> i32;
 }
 
-/// Freezes (or thaws) every thread of a process: a new program waits while it is checked.
-pub fn suspend(pid: u32, on: bool) -> bool {
-    let Some(h) = open(pid, PROCESS_SUSPEND_RESUME) else { return false };
-    unsafe { (if on { NtSuspendProcess(h.0) } else { NtResumeProcess(h.0) }) >= 0 }
+/// A process whose every thread is frozen: a new program waits while it is checked. Dropping this lets it run on.
+/// On Windows 11 so does the end of our own process, however it comes: the installer ends the running app by force,
+/// and a setup file that waited for its check would otherwise stay frozen for good.
+/// shortcut: Windows 10 has no such call, a program frozen when we are killed stays so there until it is ended.
+pub struct Frozen {
+    process: Handle,
+    state: Option<Handle>, // Windows 11's "state change" object: the process is frozen as long as it is open
+}
+
+unsafe impl Send for Frozen {} // only handles, valid on every thread
+
+type CreateStateChange = unsafe extern "system" fn(*mut HANDLE, u32, *const c_void, HANDLE, u64) -> i32;
+type ChangeState = unsafe extern "system" fn(HANDLE, HANDLE, i32, *const c_void, usize, u64) -> i32;
+
+fn state_change(process: HANDLE) -> Option<Handle> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    unsafe {
+        let ntdll = GetModuleHandleW(wide("ntdll.dll").as_ptr());
+        let create: CreateStateChange = std::mem::transmute(GetProcAddress(ntdll, c"NtCreateProcessStateChange".as_ptr().cast())?);
+        let change: ChangeState = std::mem::transmute(GetProcAddress(ntdll, c"NtChangeProcessState".as_ptr().cast())?);
+        let mut h: HANDLE = std::ptr::null_mut();
+        if create(&mut h, 0x000F_0001, std::ptr::null(), process, 0) < 0 { return None } // PROCESS_STATE_ALL_ACCESS
+        let state = Handle(h);
+        (change(state.0, process, 0, std::ptr::null(), 0, 0) >= 0).then_some(state) // 0: suspend
+    }
+}
+
+pub fn freeze(pid: u32) -> Option<Frozen> {
+    if let Some(process) = open(pid, PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION) && let Some(state) = state_change(process.0) {
+        return Some(Frozen { process, state: Some(state) });
+    }
+    let process = open(pid, PROCESS_SUSPEND_RESUME)?;
+    (unsafe { NtSuspendProcess(process.0) } >= 0).then_some(Frozen { process, state: None })
+}
+
+impl Frozen {
+    /// Frozen for good, also after we end: a threat that could not be stopped.
+    pub fn keep(self) {
+        if self.state.is_some() { unsafe { NtSuspendProcess(self.process.0) }; } else { std::mem::forget(self) }
+    }
+
+    #[cfg(test)]
+    pub fn ends_with_us(&self) -> bool { self.state.is_some() }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        if self.state.take().is_none() { unsafe { NtResumeProcess(self.process.0) }; }
+    }
 }
 
 /// Stops a process and waits up to 2 s for it to exit, so its program file can be moved afterwards.

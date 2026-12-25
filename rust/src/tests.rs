@@ -1764,11 +1764,40 @@ fn office_macro_security_switched_off() {
 
 #[test]
 fn suspend_and_resume_a_process() {
-    let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
-    assert!(crate::sys::suspend(child.id(), true));
-    assert!(crate::sys::suspend(child.id(), false));
+    let ping = |n: &str| std::process::Command::new("ping").args(["-n", n, "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let ends = |c: &mut std::process::Child| (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); c.try_wait().unwrap().is_some() });
+    let mut child = ping("2");
+    let frozen = crate::sys::freeze(child.id()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(child.try_wait().unwrap().is_none(), "still ran");
+    let windows_11 = frozen.ends_with_us();
+    drop(frozen);
+    assert!(ends(&mut child));
+
+    let mut child = ping("2");
+    crate::sys::freeze(child.id()).unwrap().keep();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(child.try_wait().unwrap().is_none(), "a kept one runs");
     assert!(crate::sys::kill(child.id()));
     let _ = child.wait();
+
+    // the app is ended by force while a program waits
+    if windows_11 {
+        let mut child = ping("4");
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "tests::freeze_and_die", "--ignored", "--nocapture"])
+            .env("SPINY_PID", child.id().to_string()).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("frozen"));
+        assert!(ends(&mut child), "still frozen");
+    }
+}
+
+/// The app's part in the test above.
+#[test]
+#[ignore]
+fn freeze_and_die() {
+    let _frozen = crate::sys::freeze(std::env::var("SPINY_PID").unwrap().parse().unwrap()).unwrap();
+    println!("frozen");
+    std::process::abort();
 }
 
 #[test]

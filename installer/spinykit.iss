@@ -66,6 +66,9 @@ Root: HKCU; Subkey: "Software\Classes\Directory\shell\Spinykit"; ValueType: stri
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\Spinykit\command"; ValueType: string; ValueData: """{app}\spinykit.exe"" --scan ""%1"""
 
 [Code]
+type
+  TProcessInfo = array[0..5] of Cardinal; // PROCESS_BASIC_INFORMATION; the last one is the parent's id
+
 var
   Upgrade: Boolean;
 
@@ -73,6 +76,41 @@ function InitializeSetup: Boolean;
 begin
   Upgrade := RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0F3D52-8E1C-4C1B-9B7A-5A1D2E7C9F31}_is1');
   Result := True;
+end;
+
+// The running app holds a new program frozen while it checks it. If setup ends the app just then, the file the user
+// started (this process's parent) stays frozen: the setup never finishes and its file stays in use.
+// shortcut: the layout below is that of a 32-bit setup, as Inno Setup 6 always makes
+function NtQueryInformationProcess(Process: THandle; InfoClass: Integer; var Info: TProcessInfo; Size: Cardinal; var Got: Cardinal): Integer;
+  external 'NtQueryInformationProcess@ntdll.dll stdcall';
+function NtResumeProcess(Process: THandle): Integer;
+  external 'NtResumeProcess@ntdll.dll stdcall';
+function GetCurrentProcess: THandle;
+  external 'GetCurrentProcess@kernel32.dll stdcall';
+function OpenProcess(Access: Cardinal; Inherit: BOOL; Id: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function CloseHandle(H: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+procedure WakeParent;
+var
+  Info: TProcessInfo;
+  Got: Cardinal;
+  Parent: THandle;
+begin
+  if NtQueryInformationProcess(GetCurrentProcess, 0, Info, 24, Got) <> 0 then
+    exit;
+  Parent := OpenProcess($0800, False, Info[5]); // PROCESS_SUSPEND_RESUME
+  if Parent <> 0 then
+  begin
+    NtResumeProcess(Parent); // does nothing to one that runs
+    CloseHandle(Parent);
+  end;
+end;
+
+procedure DeinitializeSetup;
+begin
+  WakeParent;
 end;
 
 // an upgrade leaves the user's start-with-Windows choice alone ("checkedonce" ticked it again in a silent upgrade)
@@ -91,6 +129,7 @@ var
 begin
   if CurUninstallStep <> usPostUninstall then
     exit;
+  WakeParent;
   Data := ExpandConstant('{localappdata}\Spinykit');
   Keep := FindFirst(Data + '\quarantine\*.bin', F);
   if Keep then
