@@ -233,6 +233,23 @@ fn the_rule_that_flags_scipy_is_left_out() {
 }
 
 #[test]
+fn code_hidden_behind_spaces_in_a_source_file_is_found() {
+    let d = tmp();
+    let (gap, code) = (" ".repeat(266), "a=b(c);".repeat(400));
+    for (name, text) in [
+        ("bad.config.mjs", format!("export default config;{gap}{code}\n")),
+        ("indented.js", format!("{gap}{code}")),
+        ("padding.js", format!("var a=\"{gap}\";{code}")),
+        ("short.js", format!("let a = 1;{gap}// note\n{code}")),
+        ("minified.js", code.repeat(3)),
+    ] { std::fs::write(d.join(name), text).unwrap() }
+    let found = run(&d, &sigs(None), None, &HashSet::new());
+    assert!(found.len() == 1 && found[0].0 == "threat" && found[0].2.ends_with("bad.config.mjs"), "{found:?}");
+    let node = |tail: &str| crate::script::injected(format!("{}{tail}", "_0x1a2b(1);".repeat(200)).as_bytes()).len();
+    assert_eq!((node("require('fs');process.env.A"), node("document.title")), (1, 0));
+}
+
+#[test]
 fn stop_scans_nothing() {
     let d = tmp();
     std::fs::write(d.join("bad.bin"), BAD).unwrap();
@@ -2238,10 +2255,11 @@ fn script_tricks_on_dirs() {
     for dir in std::env::var("SPINY_SCAN").expect("SPINY_SCAN").split(';') {
         for e in walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file()) {
             let ext = engine::ext_of(&e.path().to_string_lossy());
-            if ![".ps1", ".hta", ".js", ".vbs", ".bat", ".cmd", ".wsf"].contains(&ext.as_str()) { continue }
+            if ![".ps1", ".hta", ".js", ".vbs", ".bat", ".cmd", ".wsf", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"].contains(&ext.as_str()) { continue }
             let Ok(data) = std::fs::read(e.path()) else { continue };
             n += 1;
-            for h in crate::script::tricks(&data, &ext) {
+            let own = if (ext.contains("js") || ext.contains("ts")) && data.len() < 200_000 { crate::script::injected(&data) } else { vec![] };
+            for h in crate::script::tricks(&data, &ext).into_iter().chain(own) {
                 println!("HIT {h} {}", e.path().display());
             }
         }

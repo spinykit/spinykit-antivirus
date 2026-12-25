@@ -38,7 +38,28 @@ const SIGNING_KEY: &str = include_str!("bundle.pub.pem");
 const BUNDLED_HASHES: &str = include_str!("../../hashes.txt");
 
 pub fn fetch(url: &str, body: Option<&[u8]>) -> io::Result<Vec<u8>> {
-    fetch_within(url, body, &["--max-time", "300"])
+    // a busy server's 5xx, twice more. Not curl's --retry: into a pipe it appends to what a broken try already sent
+    let mut waits = [2, 5].iter();
+    loop {
+        match (fetch_within(url, body, &["--max-time", "300"]), waits.next()) {
+            (Err(e), Some(s)) if e.to_string().contains("returned error: 5") => std::thread::sleep(std::time::Duration::from_secs(*s)),
+            (r, _) => return r,
+        }
+    }
+}
+
+#[test]
+fn a_busy_server_is_asked_again() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", l.local_addr().unwrap());
+    let server = std::thread::spawn(move || for reply in ["503 Busy", "200 OK", "404 Gone"] {
+        let (mut s, _) = l.accept().unwrap();
+        let _ = s.read(&mut [0; 4096]);
+        write!(s, "HTTP/1.1 {reply}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi").unwrap();
+    });
+    assert_eq!(fetch(&url, None).unwrap(), b"hi");
+    assert!(fetch(&url, None).is_err()); // a missing file is not asked for again
+    server.join().unwrap();
 }
 
 fn fetch_within(url: &str, body: Option<&[u8]>, limits: &[&str]) -> io::Result<Vec<u8>> {
@@ -618,7 +639,7 @@ pub fn load_sigs(dir: &Path, deep: bool) -> Sigs {
     }
     let clam = Clam::open(&folder).ok();
     let ver = format!("{}|{}", meta["rules"].as_str().unwrap_or(""), if clam.is_some() { meta["clam"].as_str().unwrap_or("") } else { "" });
-    let ver = if deep.is_empty() { ver } else if parts < all { format!("{ver}|deep{parts}") } else { ver + "|deep" } + "|b11"; // b6: behaviour.yar, script rules, normalized-text rules and program model version, bump on change // cached hits from a lighter scan don't count
+    let ver = if deep.is_empty() { ver } else if parts < all { format!("{ver}|deep{parts}") } else { ver + "|deep" } + "|b12"; // b6: behaviour.yar, script rules, normalized-text rules and program model version, bump on change // cached hits from a lighter scan don't count
     let (norm, member) = if deep.is_empty() { (None, None) } else { (load("text.yrx"), load("member.yrx")) };
     let changed = changed.into_inner();
     Sigs { known, rules, deep, norm, member, clam, ver, changed }

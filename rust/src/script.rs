@@ -378,6 +378,36 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
     out
 }
 
+/// Code slipped into a developer's own source file (the worms that spread through npm and stolen GitHub accounts):
+/// one very long line after hundreds of spaces, so an editor shows only the harmless start of the line, or a small
+/// Node.js script whose every name a generator wrote. For small files only (the samples have 9 to 38 KB): bundles of
+/// 1 MB hold tables of spaces, as Prettier's Flow parser does, the one false alarm in 434,000 clean scripts.
+pub fn injected(data: &[u8]) -> Vec<String> {
+    let mut out = vec![];
+    let blank = |b: &u8| matches!(b, b' ' | b'\t');
+    let hidden = data.split(|&b| b == b'\n').filter(|l| l.len() > 2200).any(|l| {
+        let mut at = l.iter().take_while(|b| blank(b)).count(); // indentation is not a hiding place
+        while let Some(n) = l[at..].iter().position(blank) {
+            let run = l[at + n..].iter().take_while(|b| blank(b)).count();
+            // a string of spaces (padding tables in libraries) starts at its quote
+            if run >= 200 && l.len() - at - n - run >= 2000 && !matches!(l[at + n - 1], b'"' | b'\'' | b'`') {
+                return true;
+            }
+            at += n + run;
+        }
+        false
+    });
+    if hidden {
+        out.push("Script: Long code pushed out of sight behind spaces".to_string());
+    }
+    let has = |k: &[u8]| data.windows(k.len()).any(|w| w == k);
+    if data.windows(3).filter(|w| w == b"_0x").count() >= 200 && has(b"require(")
+        && [&b"child_process"[..], b"process.env", b"global["].iter().any(|k| has(k)) {
+        out.push("Suspicious script: Machine-obfuscated Node.js code".to_string());
+    }
+    out
+}
+
 const MAX_DECODED: usize = 1 << 20; // all hidden payloads of one script together
 
 /// UTF-16LE text (PowerShell -EncodedCommand) becomes plain bytes; anything else (an embedded program) is kept.

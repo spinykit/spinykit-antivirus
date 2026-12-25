@@ -621,6 +621,9 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
     if ext == ".js" && obfuscated_js(data) {
         hits.push(format!("~{OBFUSCATED_JS}"));
     }
+    if [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"].contains(&ext) && data.len() < 200_000 {
+        hits.extend(crate::script::injected(data));
+    }
     // big .js is usually an app bundle; a big .vbs/.bat/.hta/.ps1 is a dropper padded past scanners' size limits
     // unless it is Windows Script Host code that creates objects, which no web page's bundle does
     let small_or_padded = data.len() <= 4 << 20 || !matches!(ext, ".js" | ".pyc")
