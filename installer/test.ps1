@@ -31,8 +31,11 @@ function Wait-For([scriptblock]$cond, $seconds = 60) {
 # it checks that file
 Add-Type -Namespace Test -Name Nt -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h);'
 function Freeze($p, $name) {
-    $child = Wait-For { Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" } 30
-    Check "$name`: its first program is frozen" ($child -and [Test.Nt]::NtSuspendProcess($p.Handle) -eq 0)
+    # quickly: the freeze must come before the unpacked program wakes it
+    $h = $p.Handle
+    $until = (Get-Date).AddSeconds(30)
+    while (-not ($child = Get-Process SpinykitSetup.tmp, _unins*, _iu* -ErrorAction Ignore) -and (Get-Date) -lt $until) { }
+    Check "$name`: its first program is frozen" ($child -and [Test.Nt]::NtSuspendProcess($h) -eq 0)
 }
 function Autostart { (Get-ItemProperty $run).Spinykit }
 # run from Downloads with the mark of the web, as a user would, while the app (if running) watches that folder

@@ -42,10 +42,6 @@ Name: "{autodesktop}\Spinykit Antivirus"; Filename: "{app}\spinykit.exe"; IconFi
 [Run]
 Filename: "{app}\spinykit.exe"; Description: "Start Spinykit Antivirus"; Flags: nowait postinstall skipifsilent
 
-[UninstallRun]
-; the app keeps running in the tray, so close it before its files are removed
-Filename: "{sys}\taskkill.exe"; Parameters: "/IM spinykit.exe /F"; Flags: runhidden; RunOnceId: "StopApp"
-
 [UninstallDelete]
 ; the hidden ransomware decoys; %LOCALAPPDATA%\Spinykit is handled in [Code]
 Type: files; Name: "{userdocs}\!spinykit-guard.docx"
@@ -126,10 +122,17 @@ var
   Data: String;
   Keep: Boolean;
   F: TFindRec;
+  Code: Integer;
 begin
+  if CurUninstallStep = usUninstall then
+  begin
+    // the app keeps running in the tray, so close it before its files are removed; the uninstaller waits for its
+    // first program to end before it is done, so that one must be awake by then
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM spinykit.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    WakeParent;
+  end;
   if CurUninstallStep <> usPostUninstall then
     exit;
-  WakeParent;
   Data := ExpandConstant('{localappdata}\Spinykit');
   Keep := FindFirst(Data + '\quarantine\*.bin', F);
   if Keep then
