@@ -1,4 +1,4 @@
-# Builds the installer. A tag like v0.5.0 publishes it as a release; a manual run keeps it as a workflow artifact.
+# Builds the installer. A tag like v0.6.0 publishes it as a release; a manual run keeps it as a workflow artifact.
 name: release
 on:
   push: { tags: ["v*"] }
@@ -19,13 +19,29 @@ jobs:
       - name: Signing key present
         shell: bash
         run: grep -q "BEGIN PUBLIC KEY" rust/src/bundle.pub.pem || { echo "::error::No signing key yet, run tools/signing-key.sh"; exit 1; }
+      - name: Published signatures match that key # else every new install would refuse its first update
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download signatures --pattern '*.signed' --dir signed
+          for f in signed/signatures.zip.signed signed/fresh.txt.signed signed/*.signed; do
+            head -n 1 "$f" | xxd -r -p > sig.bin
+            tail -n +2 "$f" | openssl dgst -sha256 -verify rust/src/bundle.pub.pem -signature sig.bin ||
+              { echo "::error::$f was not signed with this key, run the signatures and fresh hashes workflows first"; exit 1; }
+          done
+      - name: Tag matches rust/Cargo.toml # else the app would forever offer itself as an update
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" <(tr -d '\r' < rust/Cargo.toml) || { echo "::error::The tag is not the version in rust/Cargo.toml"; exit 1; }
       - run: cargo build --release
         working-directory: rust
       - name: Installer
         shell: pwsh
-        run: |
-          $v = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.5.0" }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\spinykit.iss "/DVersion=$v"
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\spinykit.iss'
+      - name: Test this very installer
+        timeout-minutes: 20
+        shell: pwsh
+        run: installer\test.ps1
       - uses: actions/upload-artifact@v4
         with: { name: installer, path: dist/*.exe }
       - if: github.ref_type == 'tag'

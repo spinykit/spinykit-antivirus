@@ -59,12 +59,13 @@ rule Malware_Kit_Olympc_Section {
         pe.is_pe and for any s in pe.sections : (s.name == ".olympc")
 }
 
+// patterns, not plain text: this file is inside spinykit.exe, and plain text would make the rule match us
 rule Shellcode_Loader_Messages {
     meta: score = 60
     strings:
-        $a = "[+] Shellcode" ascii wide
-        $b = "[-] Shellcode" ascii wide
-        $c = "[+] Registry Run key" ascii wide
+        $a = /\[\+\] Shellcode/ ascii wide
+        $b = /\[-\] Shellcode/ ascii wide
+        $c = /\[\+\] Registry Run key/ ascii wide
     condition:
         pe.is_pe and 2 of them
 }
