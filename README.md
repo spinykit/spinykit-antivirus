@@ -7,7 +7,7 @@
 Free, open-source malware protection for Windows. Every file is checked on your PC and never leaves it.
 
 ![version](https://img.shields.io/github/v/release/spinykit/spinykit-antivirus?style=flat-square&label=version&color=6aa9ff)
-![status](https://img.shields.io/badge/status-beta-e8b268?style=flat-square)
+![version](https://img.shields.io/badge/version-1.0.0-e8b268?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-111?style=flat-square&logo=windows)
 ![built with](https://img.shields.io/badge/built%20with-Rust-111?style=flat-square&logo=rust)
 ![license](https://img.shields.io/badge/license-GPL--3.0-8ccaae?style=flat-square)
@@ -17,7 +17,7 @@ Free, open-source malware protection for Windows. Every file is checked on your 
 
 </div>
 
-Spinykit runs next to Microsoft Defender and does not replace it: leave Defender on. It is a beta, and it checks files right after they are written, so it cannot stop every threat before it runs.
+Spinykit runs next to Microsoft Defender and does not replace it: leave Defender on. It checks files right after they are written, so it cannot stop every threat before it runs.
 
 ## Features
 
@@ -44,7 +44,7 @@ Spinykit runs next to Microsoft Defender and does not replace it: leave Defender
 
 The bundle is rebuilt several times a day by [GitHub Actions](.github/workflows/signatures.yml) and published as the [`signatures`](https://github.com/spinykit/spinykit-antivirus/releases/tag/signatures) release.
 
-**ClamAV**'s signatures (about 3.2 million, plus 400,000 rules that look inside files) come as a separate signed download of about 170 MB, rebuilt every week. Spinykit gets it by itself from version 0.6.0 on.
+**ClamAV**'s signatures (about 3.2 million, plus 400,000 rules that look inside files) come as a separate signed download of about 170 MB, rebuilt every week. Spinykit gets it by itself from version 1.0.0 on.
 
 ## Download
 

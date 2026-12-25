@@ -11,7 +11,7 @@
 ## Good to know
 
 - Spinykit runs next to Microsoft Defender and does not replace it. Leave Defender on.
-- This is a beta. It checks files right after they are written, so it cannot stop every threat before it runs.
+- It checks files right after they are written, so it cannot stop every threat before it runs.
 - The first signature update downloads about 210 MB, most of it ClamAV's signatures. After that, ClamAV's part is downloaded again about once a week.
 - It needs Microsoft Edge WebView2, which Windows 11 and most Windows 10 PCs already have.
 
