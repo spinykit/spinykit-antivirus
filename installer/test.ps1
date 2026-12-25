@@ -31,7 +31,8 @@ function Autostart { (Get-ItemProperty $run).Spinykit }
 # run from Downloads with the mark of the web, as a user would, while the app (if running) watches that folder
 function Install($setup, $name) {
     $copy = "$downloads\SpinykitSetup.exe"
-    Copy-Item $setup $copy -Force
+    # Windows may still be reading the copy from the last install
+    if (-not (Wait-For { try { Copy-Item $setup $copy -Force; $true } catch { $false } })) { throw "$copy stays in use" }
     Set-Content $copy -Stream Zone.Identifier "[ZoneTransfer]`r`nZoneId=3"
     Start-Sleep 5
     # -NoNewWindow starts it directly: through the shell, the mark opens a prompt that nobody here can click
