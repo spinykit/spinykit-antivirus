@@ -1300,7 +1300,11 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     let list_kind = if depth == 0 && in_protected_dir(&shown) { "suspicious" } else { "threat" };
     // same for package-manager folders: the list catches popular libraries that phishing pages bundle (html2canvas)
     let hash_kind = if in_package_dir(&shown) { "suspicious" } else { list_kind };
-    let mut found: Vec<Finding> = sigs.known.get(&entry.sha256).map(|n| finding(hash_kind, n, &shown)).into_iter().collect();
+    // and it has some of Windows' own programs (ngentask.exe, which malware likes to hide in); a driver stays listed,
+    // as signed ones with holes are used in attacks
+    let mut found: Vec<Finding> = sigs.known.get(&entry.sha256)
+        .filter(|_| !(list_kind == "suspicious" && ext != ".sys" && sys::in_catalog(path)))
+        .map(|n| finding(hash_kind, n, &shown)).into_iter().collect();
     let trusted = sigs.clam.as_ref().is_some_and(|c| c.trusted(&entry.sha256, &entry.md5));
     if let (Some(clam), false) = (&sigs.clam, trusted) {
         found.extend(clam.lookup(&entry.sha256, &entry.md5).into_iter().map(|n| finding(clam_kind(&n), format!("ClamAV: {n}"), &shown)));
@@ -1370,7 +1374,7 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
         || (f.path == shown && list_kind == "suspicious" && (f.name.starts_with("Suspicious ") || f.name.starts_with("ClamAV: PUA.")));
     // admin-installed programs (Program Files, Windows) include unsigned uninstallers the model mistakes for droppers
     found.retain(|f| !(list_kind == "suspicious" && f.name.starts_with(crate::model::VERDICT)));
-    if depth == 0 && found.iter().any(drop) && sys::is_signed(path) {
+    if depth == 0 && found.iter().any(drop) && (sys::is_signed(path) || sys::in_catalog(path)) {
         found.retain(|f| !drop(f));
     }
     // a password hides the payload from every scanner: a classic way to deliver malware

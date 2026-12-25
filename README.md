@@ -44,7 +44,7 @@ Spinykit runs next to Microsoft Defender and does not replace it: leave Defender
 
 The bundle is rebuilt several times a day by [GitHub Actions](.github/workflows/signatures.yml) and published as the [`signatures`](https://github.com/spinykit/spinykit-antivirus/releases/tag/signatures) release.
 
-**ClamAV** signatures are not in that bundle yet. Spinykit uses them only on PCs where ClamAV's own download tool, [cvdupdate](https://github.com/Cisco-Talos/cvdupdate), is installed; it then builds all its signatures on that PC.
+**ClamAV**'s signatures (about 3.2 million, plus 400,000 rules that look inside files) come as a separate signed download of about 170 MB, rebuilt every week. Spinykit gets it by itself from version 0.6.0 on.
 
 ## Download
 

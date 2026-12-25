@@ -12,12 +12,14 @@
 
 - Spinykit runs next to Microsoft Defender and does not replace it. Leave Defender on.
 - This is a beta. It checks files right after they are written, so it cannot stop every threat before it runs.
-- ClamAV's signatures are not part of the automatic updates yet. You get malware hashes, YARA Forge rules, URLhaus addresses and Spinykit's own checks.
+- The first signature update downloads about 210 MB, most of it ClamAV's signatures. After that, ClamAV's part is downloaded again about once a week.
 - It needs Microsoft Edge WebView2, which Windows 11 and most Windows 10 PCs already have.
 
 ## New since 0.5.0
 
 **Detection**
+- ClamAV's 3.2 million signatures now arrive with the automatic updates
+- Finds code that npm worms hide in a project's own files, script-only .msi installers and spying browser extensions
 - A small trained model that judges Windows programs no signature knows yet
 - Better detection of new tricks in scripts (VBScript, JavaScript, batch, PowerShell), Office documents, shortcuts, .NET programs and phishing PDFs
 - Looks inside cabinet files and .msi installers, and restores UPX-packed programs more completely

@@ -45,6 +45,29 @@ pub fn is_signed(path: &Path) -> bool {
     }
 }
 
+/// Whether the file is in one of Windows' signature catalogs, which only administrators can add to: most of Windows'
+/// own files are signed there and not in the file itself. Slow, so only asked about a file something was found in.
+pub fn in_catalog(path: &Path) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Security::Cryptography::Catalog::*;
+    let Ok(f) = std::fs::File::open(path) else { return false };
+    ["SHA256", "SHA1"].iter().any(|algorithm| unsafe {
+        let (mut admin, mut hash, mut len) = (0isize, [0u8; 32], 32u32);
+        if CryptCATAdminAcquireContext2(&mut admin, std::ptr::null(), wide(algorithm).as_ptr(), std::ptr::null(), 0) == 0 { return false }
+        let hashed = CryptCATAdminCalcHashFromFileHandle2(admin, f.as_raw_handle() as HANDLE, &mut len, hash.as_mut_ptr(), 0) != 0;
+        let found = if hashed { CryptCATAdminEnumCatalogFromHash(admin, hash.as_ptr(), len, 0, std::ptr::null_mut()) } else { 0 };
+        if found != 0 { CryptCATAdminReleaseCatalogContext(admin, found, 0); }
+        CryptCATAdminReleaseContext(admin, 0);
+        found != 0
+    })
+}
+
+#[test]
+fn windows_own_files_are_in_a_catalog() {
+    assert!(in_catalog(Path::new(&(std::env::var("SystemRoot").unwrap() + r"\System32\notepad.exe"))));
+    assert!(!in_catalog(&std::env::current_exe().unwrap()));
+}
+
 /// Mark-of-the-Web, from one read of the file's Zone.Identifier stream (a scan asks for every file): whether
 /// Windows marked the file as downloaded from the internet (zone 3 or 4), and the address a browser says it came from.
 pub fn motw(path: &Path) -> (bool, Option<String>) {
