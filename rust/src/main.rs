@@ -712,7 +712,8 @@ impl App {
             let deep = update::has_body_rules(&data_dir());
             for (pid, exe) in new {
                 // an unsigned program from the user's folders, run for the first time, waits frozen until it is checked
-                let first = exe.starts_with(&home) && !deep_seen.contains(&exe) && !sys::is_signed(&exe);
+                // (not ourselves: the helper that lets them run on if we die must never be frozen)
+                let first = exe.starts_with(&home) && !deep_seen.contains(&exe) && !std::env::current_exe().is_ok_and(|me| me == exe) && !sys::is_signed(&exe);
                 if first { freeze(pid); }
                 let (found, stopped) = engine::check_process(pid, &exe, &sigs, &mut scanner, &mut seen, &ignored);
                 if found.is_empty() {
@@ -1124,6 +1125,10 @@ fn only_instance(request: Option<&str>) -> Option<std::fs::File> {
 fn main() -> wry::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--check") {
         check_mode();
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--thaw") {
+        sys::thaw_mode();
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--update") {

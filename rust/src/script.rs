@@ -305,6 +305,19 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
             name > 0 && list.and_then(|l| l.first()).is_some_and(u8::is_ascii_digit)
         });
     }
+    let shell_script = matches!(ext, ".vbs" | ".vbe" | ".wsf" | ".js" | ".jse") && t.contains("wscript.shell") && [".run", ".exec"].iter().any(|k| t.contains(k));
+    // the hidden program or script as one endless text without a space, most of the file (an .msi's string table has spaces)
+    let longest = t.split(|c: char| c == '"' || c.is_whitespace()).map(str::len).max().unwrap_or(0);
+    runs_decoded |= matches!(ext, ".vbs" | ".vbe") && t.contains("createobject(") && longest >= 8000 && longest * 2 > t.len();
+    // PowerShell code inside a Windows script, decrypting or started without its profile
+    runs_decoded |= web_type && host && t.contains("new-object") && (t.contains("-bxor") || (t.contains("-nop") && t.contains("iex")));
+    // small: big clean bundles mention all of these words somewhere (winrm.vbs, VS Code)
+    if shell_script && t.len() < 20_000 && t.contains("curl ") && t.contains("http") {
+        out.push("Suspicious script: Downloads and runs code".to_string());
+    }
+    if shell_script && t.len() < 20_000 && ["schtasks", "/create", "powershell", "bypass"].iter().all(|k| t.contains(k)) {
+        out.push("Suspicious script: Sets up a task that starts PowerShell".to_string());
+    }
     // x += "12,34,": the hidden program appended line by line as numbers
     runs_decoded |= (web_type || ext == ".hta") && t.contains("activexobject(") && t.lines().filter(|l| {
         l.split_once("+= \"").is_some_and(|(_, v)| v.starts_with(|c: char| c.is_ascii_digit()) && v.contains(','))
@@ -358,7 +371,8 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         runs_decoded |= built >= 15 && t.contains("eval(");
         // obfuscator.io's _0x4b07 names, or String['\x66r'+'omC'+'harCode']: code a generator wrote
         generated |= t.matches("_0x").count() >= 50 || t.matches("['\\x").count() >= 10;
-        if !downloader && (t.contains("xmlhttp") || t.contains("winhttprequest")) && t.contains(".run(") && t.contains("powershell") {
+        // in megabytes of code without WScript, .run is an app bundle's own method (Playwright, Windhawk)
+        if !downloader && (t.len() < 1 << 20 || t.contains("wscript")) && (t.contains("xmlhttp") || t.contains("winhttprequest")) && t.contains(".run(") && t.contains("powershell") {
             out.push("Suspicious script: Downloads and runs code".to_string());
         }
     }

@@ -64,8 +64,9 @@ fn finding(kind: &'static str, name: impl Into<String>, path: impl Into<String>)
 // --- known-malware SHA-256 list --------------------------------------------
 
 /// Clean files on the community list: elevate.exe, which electron-builder puts into the apps it packs, the html2canvas
-/// 1.4.1 library and a sample Vite config. Malware carries them too, which is how they got there.
-const NOT_MALWARE: [&str; 3] = ["9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37",
+/// 1.4.1 library, a sample Vite config and the adig.exe that comes with Git. Malware carries them too, which is how they got there.
+const NOT_MALWARE: [&str; 4] = ["da169efdf43f4f2e87937efaaaf328dd659e28740411d1904a5bd0908ea5e061",
+    "9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37",
     "e87e550794322e574a1fda0c1549a3c70dae5a93d9113417a429016838eab8cb", "4d36db3522a7b2dd10e0936e1004373c7ee65f10f7cd7920cd76410459c15a45"];
 
 /// Sorted 32-byte keys: 165k hashes cost ~5 MB. Only hashes with a name keep a string.
@@ -1155,6 +1156,9 @@ fn disguised(name: &str) -> Option<&'static str> {
     if name.contains('\u{202e}') {
         return Some("Hidden extension (RLO trick)");
     }
+    if ["robots.txt.js", "llms.txt.js"].contains(&name) {
+        return None; // websites generate these two text files with a script of this name (Astro, Next.js)
+    }
     let ext = ext_of(name);
     let stem = name.strip_suffix(ext.as_str()).filter(|_| LAUNCH_EXT.contains(&ext.as_str()))?;
     // not "readme.txt - Shortcut.lnk": the document extension must end the name or come right before another dot
@@ -1286,15 +1290,15 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     }
     if entry.sha256.is_empty() || entry.ver != sigs.ver {
         let (mut a, mut b, mut c) = (Sha256::new(), Sha1::new(), Md5::new());
-        let mut f = File::open(path)?;
+        let mut f = timed("file: open", || File::open(path))?;
         // mapped, not copied: pages stay in the OS file cache instead of each thread's private memory.
         // Windows refuses to truncate a file while it is mapped, so the view can't vanish under us.
         let map = if meta.len() > 0 && meta.len() <= MAX_BYTES { Some(view(&f, sys::can_vanish(path))?) } else { None };
         let data: &[u8] = map.as_deref().unwrap_or(&[]);
         if meta.len() <= MAX_BYTES {
-            a.update(data);
-            b.update(data);
-            c.update(data);
+            timed("file: read + sha256", || a.update(data));
+            timed("file: sha1", || b.update(data));
+            timed("file: md5", || c.update(data));
         } else {
             // too big for the engines: hash only
             let mut buf = vec![0u8; 1 << 20];
@@ -1343,12 +1347,12 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
             found.push(finding(kind, h, &shown));
         }
     }
-    let (web, url) = if depth == 0 { sys::motw(path) } else { (false, None) };
+    let (web, url) = if depth == 0 { timed("file: web mark", || sys::motw(path)) } else { (false, None) };
     if let Some(url) = url.filter(|u| bad_url(u)) {
         found.push(finding("threat", format!("Downloaded from a known malware address (URLhaus): {url}"), &shown));
     }
     if depth == 0 {
-        let reasons = heuristics(path, in_downloads, web);
+        let reasons = timed("file: name checks", || heuristics(path, in_downloads, web));
         found.extend(reasons.iter().map(|r| finding("suspicious", *r, &shown)));
         if reasons.iter().any(|r| r.starts_with("Unsigned program")) {
             // PE traits only count for unsigned programs from the internet
@@ -1400,7 +1404,7 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     }
     // a password hides the payload from every scanner: a classic way to deliver malware
     if depth == 0 && ENCRYPTED.get() && (in_downloads || web) {
-        found.push(finding("suspicious", "Encrypted archive (password-protected) from the internet", &shown));
+        found.push(finding("suspicious", "Password-protected archive from the internet, its contents can't be checked", &shown));
     }
     Ok((entry, found))
 }

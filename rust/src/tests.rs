@@ -151,6 +151,7 @@ fn double_extension() {
     let d = tmp();
     std::fs::write(d.join("invoice.pdf.exe"), b"MZ").unwrap();
     std::fs::write(d.join("report.final.pdf"), b"%PDF").unwrap();
+    std::fs::write(d.join("robots.txt.js"), b"export const GET = 1;").unwrap();
     assert_eq!(run(&d, &sigs(None), None, &HashSet::new()), [t("suspicious", "Double extension", "invoice.pdf.exe")]);
     // inside an archive too, and the padded and "=" forms droppers use
     let d = tmp();
@@ -916,11 +917,29 @@ fn encrypted_archives_from_the_internet() {
             std::fs::write(format!("{}:Zone.Identifier", d.join(name).display()), "[ZoneTransfer]\nZoneId=3\n").unwrap();
         }
     }
-    let name = "Encrypted archive (password-protected) from the internet";
+    let name = "Password-protected archive from the internet, its contents can't be checked";
     assert_eq!(run(&d, &sigs(None), None, &HashSet::new()), [
         t("suspicious", name, "e.rar"), t("suspicious", name, "e.zip"), t("suspicious", name, "h.rar"),
         t("threat", "Test-Bad", "plain.rar > bad.bin"),
     ]);
+
+    // what comes out of it is seen and checked at once
+    let out = tmp();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    sys::watch(out.to_path_buf(), true, tx);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let tar = PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\tar.exe");
+    let seen = loop {
+        // the watcher gives no ready signal: unpack again until it reports the file
+        assert!(std::process::Command::new(&tar).args(["-x", "--passphrase", "secret", "-f"]).arg(d.join("e.zip")).arg("-C").arg(&*out).status().unwrap().success());
+        match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+            Ok(p) if p.ends_with("bad.bin") => break p,
+            _ => assert!(std::time::Instant::now() < end, "not seen"),
+        }
+    };
+    let s = sigs(None);
+    let found = engine::check_file(&seen, &s, &mut engine::Scanners::new(&s), None, true, &HashSet::new(), 0).unwrap().1;
+    assert!(found.iter().any(|f| f.kind == "threat" && f.name == "Test-Bad"));
 }
 
 /// A hand-built 64-bit PE: (name, characteristics, raw bytes) per section, the entry point in section `ep`,
@@ -1781,14 +1800,23 @@ fn suspend_and_resume_a_process() {
     assert!(crate::sys::kill(child.id()));
     let _ = child.wait();
 
-    // the app is ended by force while a program waits
-    if windows_11 {
+    // the app is ended by force while a program waits; the second time as on Windows 10, with the helper process
+    for windows_10 in [false, true] {
+        if !windows_10 && !windows_11 { continue }
         let mut child = ping("4");
-        let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "tests::freeze_and_die", "--ignored", "--nocapture"])
-            .env("SPINY_PID", child.id().to_string()).output().unwrap();
-        assert!(String::from_utf8_lossy(&out.stdout).contains("frozen"));
-        assert!(ends(&mut child), "still frozen");
+        let mut app = std::process::Command::new(std::env::current_exe().unwrap());
+        app.args(["--exact", "tests::freeze_and_die", "--ignored", "--nocapture"]).env("SPINY_PID", child.id().to_string());
+        if windows_10 { app.env("SPINY_WIN10", "1"); }
+        assert!(String::from_utf8_lossy(&app.output().unwrap().stdout).contains("frozen"));
+        assert!(ends(&mut child), "still frozen, windows_10: {windows_10}");
     }
+}
+
+/// The helper process of the test above.
+#[test]
+#[ignore]
+fn thaw_helper() {
+    if std::env::var_os("SPINY_PID").is_some() { crate::sys::thaw_mode() }
 }
 
 /// The app's part in the test above.
@@ -2343,6 +2371,28 @@ fn wrapper_installers_are_flagged() {
     assert!(msi(&[(6, "Run")], &[("Binary.Run", "CreateObject(\"WScript.Shell\").Run \"powershell -WindowStyle Hidden -Command whoami\", 0"), files]).contains("Hidden PowerShell"));
     // damaged tables
     assert!(crate::docs::check_msi(&[("!CustomAction".into(), vec![255; 16]), ("!_StringPool".into(), vec![0, 0, 0, 0, 0, 0, 255])]).is_empty());
+}
+
+#[test]
+fn small_windows_scripts_that_fetch_or_hide_code_are_flagged() {
+    let hit = |code: &str, ext: &str| crate::script::tricks(code.as_bytes(), ext);
+    let run = "Set s = CreateObject(\"WScript.Shell\")\n";
+    let fetch = format!("{run}s.Run \"cmd /c curl https://example.com/a -o %TEMP%\\a.txt\", 0, True\n");
+    assert_eq!(hit(&fetch, ".vbs"), ["Suspicious script: Downloads and runs code"]);
+    assert!(hit(&fetch.replace("curl", "ping"), ".vbs").is_empty());
+    assert!(hit(&format!("{fetch}{}", "' a big clean script\n".repeat(1000)), ".vbs").is_empty());
+    let task = format!("{run}s.Run \"schtasks /create /tn a /tr powershell -ep bypass\", 0\n");
+    assert_eq!(hit(&task, ".vbs"), ["Suspicious script: Sets up a task that starts PowerShell"]);
+    assert!(hit(&task.replace("schtasks", "notepad"), ".vbs").is_empty());
+    let long = |n: usize| hit(&format!("{run}x = \"{}\"\n", "q7Zk".repeat(n)), ".vbs");
+    assert_eq!(long(2500), ["Suspicious script: Runs code it decodes at run time"]);
+    assert!(long(500).is_empty());
+    let bundle = format!("try {{ new ActiveXObject(x) }} catch {{ new XMLHttpRequest() }} job.run(); shell = 'powershell';{}", "\nf(1);".repeat(200_000));
+    assert!(hit(&bundle, ".js").is_empty());
+    assert_eq!(hit(&format!("{bundle}; WScript.Quit()"), ".js"), ["Suspicious script: Downloads and runs code"]);
+    let js = "var s = new ActiveXObject('WScript.Shell'); var p = '$x = New-Object Byte[] 9; $x[0] -bxor 7'; WScript.Quit();";
+    assert_eq!(hit(js, ".js"), ["Suspicious script: Runs code it decodes at run time"]);
+    assert!(hit(&js.replace("-bxor", "-band"), ".js").is_empty());
 }
 
 #[test]

@@ -181,8 +181,10 @@ unsafe extern "system" {
 /// A process whose every thread is frozen: a new program waits while it is checked. Dropping this lets it run on.
 /// On Windows 11 so does the end of our own process, however it comes: the installer ends the running app by force,
 /// and a setup file that waited for its check would otherwise stay frozen for good.
-/// shortcut: Windows 10 has no such call, a program frozen when we are killed stays so there until it is ended.
+/// Windows 10 has no such call: there a small helper process (`thaw_mode`) lets the frozen ones run on when we are gone.
+/// shortcut: ending all Spinykit.exe by name also ends the helper, a watchdog service would be needed for that.
 pub struct Frozen {
+    pid: u32,
     process: Handle,
     state: Option<Handle>, // Windows 11's "state change" object: the process is frozen as long as it is open
 }
@@ -193,6 +195,7 @@ type CreateStateChange = unsafe extern "system" fn(*mut HANDLE, u32, *const c_vo
 type ChangeState = unsafe extern "system" fn(HANDLE, HANDLE, i32, *const c_void, usize, u64) -> i32;
 
 fn state_change(process: HANDLE) -> Option<Handle> {
+    if cfg!(test) && std::env::var_os("SPINY_WIN10").is_some() { return None }
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     unsafe {
         let ntdll = GetModuleHandleW(wide("ntdll.dll").as_ptr());
@@ -207,16 +210,54 @@ fn state_change(process: HANDLE) -> Option<Handle> {
 
 pub fn freeze(pid: u32) -> Option<Frozen> {
     if let Some(process) = open(pid, PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION) && let Some(state) = state_change(process.0) {
-        return Some(Frozen { process, state: Some(state) });
+        return Some(Frozen { pid, process, state: Some(state) });
     }
     let process = open(pid, PROCESS_SUSPEND_RESUME)?;
-    (unsafe { NtSuspendProcess(process.0) } >= 0).then_some(Frozen { process, state: None })
+    tell_helper('+', pid); // before it is frozen, so there is no moment without someone to free it
+    if unsafe { NtSuspendProcess(process.0) } < 0 {
+        tell_helper('-', pid);
+        return None;
+    }
+    Some(Frozen { pid, process, state: None })
+}
+
+/// Tells the helper process which programs are frozen; starts it if it isn't running.
+fn tell_helper(what: char, pid: u32) {
+    use std::io::Write;
+    use std::process::{Child, Command, Stdio};
+    static HELPER: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
+    let args: &[&str] = if cfg!(test) { &["--exact", "tests::thaw_helper", "--ignored"] } else { &["--thaw"] };
+    let mut helper = HELPER.lock().unwrap();
+    for _ in 0..2 {
+        if helper.is_none() {
+            *helper = std::env::current_exe().and_then(|exe| Command::new(exe).args(args)
+                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()).ok();
+        }
+        let Some(child) = helper.as_mut() else { return };
+        if writeln!(child.stdin.as_ref().unwrap(), "{what}{pid}").is_ok() { return }
+        *helper = None; // it was ended: once more with a new one
+    }
+}
+
+/// The helper: reads "+pid" (about to be frozen) and "-pid" (no longer our business) until our main process ends,
+/// then lets all that are left run on. Its open handles keep Windows from giving their ids to other programs.
+pub fn thaw_mode() {
+    let mut frozen = BTreeMap::new();
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let Some((what, Ok(pid))) = line.split_at_checked(1).map(|(w, p)| (w, p.parse::<u32>())) else { continue };
+        if what == "-" {
+            frozen.remove(&pid);
+        } else if let Some(process) = open(pid, PROCESS_SUSPEND_RESUME) {
+            frozen.insert(pid, process);
+        }
+    }
+    for process in frozen.values() { unsafe { NtResumeProcess(process.0) }; }
 }
 
 impl Frozen {
     /// Frozen for good, also after we end: a threat that could not be stopped.
     pub fn keep(self) {
-        if self.state.is_some() { unsafe { NtSuspendProcess(self.process.0) }; } else { std::mem::forget(self) }
+        if self.state.is_some() { unsafe { NtSuspendProcess(self.process.0) }; } else { tell_helper('-', self.pid); std::mem::forget(self) }
     }
 
     #[cfg(test)]
@@ -225,7 +266,10 @@ impl Frozen {
 
 impl Drop for Frozen {
     fn drop(&mut self) {
-        if self.state.take().is_none() { unsafe { NtResumeProcess(self.process.0) }; }
+        if self.state.take().is_none() {
+            unsafe { NtResumeProcess(self.process.0) };
+            tell_helper('-', self.pid);
+        }
     }
 }
 
