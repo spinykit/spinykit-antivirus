@@ -21,6 +21,7 @@
 - ClamAV's 3.2 million signatures now arrive with the automatic updates
 - Finds code that npm worms hide in a project's own files, script-only .msi installers and spying browser extensions
 - A small trained model that judges Windows programs no signature knows yet
+- Spots fake Minecraft mods that hide code to steal accounts
 - Better detection of new tricks in scripts (VBScript, JavaScript, batch, PowerShell), Office documents, shortcuts, .NET programs and phishing PDFs
 - Looks inside cabinet files and .msi installers, and restores UPX-packed programs more completely
 - A list of the newest malware hashes, checked for every hour

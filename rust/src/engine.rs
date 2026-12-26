@@ -63,6 +63,11 @@ fn finding(kind: &'static str, name: impl Into<String>, path: impl Into<String>)
 
 // --- known-malware SHA-256 list --------------------------------------------
 
+/// Clean files on the community list: elevate.exe, which electron-builder puts into the apps it packs, the html2canvas
+/// 1.4.1 library and a sample Vite config. Malware carries them too, which is how they got there.
+const NOT_MALWARE: [&str; 3] = ["9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37",
+    "e87e550794322e574a1fda0c1549a3c70dae5a93d9113417a429016838eab8cb", "4d36db3522a7b2dd10e0936e1004373c7ee65f10f7cd7920cd76410459c15a45"];
+
 /// Sorted 32-byte keys: 165k hashes cost ~5 MB. Only hashes with a name keep a string.
 #[derive(Default)]
 pub struct Known {
@@ -102,7 +107,7 @@ impl Known {
     pub fn get(&self, sha256: &str) -> Option<&str> {
         let mut key = [0u8; 32];
         hex::decode_to_slice(sha256, &mut key).ok()?;
-        self.sorted.binary_search(&key).ok()?;
+        self.sorted.binary_search(&key).ok().filter(|_| !NOT_MALWARE.contains(&sha256))?;
         Some(self.names.get(&key).map_or("Known malware", |s| s.as_str()))
     }
 
@@ -330,9 +335,9 @@ impl<'r> Scanners<'r> {
     }
 }
 
-/// A YARA Forge rule that is wrong: it matches scipy's own modules, so every PC with Python for science (and programs
-/// packed with it), and none of the ~1,400 malware samples tried in December 2026.
-const BAD_RULE: &str = "MALPEDIA_Win_Sadbridge_Auto";
+/// YARA Forge rules that are wrong. The first matches scipy's own modules, so every PC with Python for science (and
+/// programs packed with it), and none of the ~1,400 malware samples tried in December 2026; the second Spinykit itself.
+const BAD_RULES: [&str; 2] = ["MALPEDIA_Win_Sadbridge_Auto", "Shellcode_Loader_Messages"];
 
 fn yara_names(scanner: &mut Scanners, data: &[u8]) -> Vec<String> {
     let mut out = vec![];
@@ -343,7 +348,7 @@ fn yara_names(scanner: &mut Scanners, data: &[u8]) -> Vec<String> {
         }
         let set = if i == 0 { "yara: rules" } else if i + 1 == n { "yara: behaviour" } else { "yara: clam body" };
         if let Ok(r) = timed(set, || s.scan(data)) {  // timeout or error: not a detection
-            out.extend(r.matching_rules().filter(|m| m.identifier() != BAD_RULE).map(|m| shown_name(&m)));
+            out.extend(r.matching_rules().filter(|m| !BAD_RULES.iter().any(|b| m.identifier().ends_with(b))).map(|m| shown_name(&m)));
         }
     }
     out
@@ -892,6 +897,9 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         let _ = z.by_name(&n).map(|m| m.take(1 << 20).read_to_string(&mut text));
         reads_all_cookies(&text)
     });
+    // game mods that steal accounts: the real code is an unreadable blob that a small loader decrypts and runs
+    let modded = z.file_names().flatten().any(|n| ["fabric.mod.json", "META-INF/mods.toml", "mcmod.info"].contains(&n.as_ref()));
+    let (mut blob, mut runs) = (false, false);
     for i in 0..z.len() {
         if z.by_index_raw(i).is_ok_and(|m| m.encrypted()) {
             ENCRYPTED.set(true);
@@ -923,8 +931,21 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
             spy = false; // once per extension
             found.push(finding("suspicious", SPY_EXTENSION, shown_base));
         }
+        if modded {
+            // gzip, zip, zstd and xz data is just as dense, and a mod may well carry some
+            let packed = [&b"\x1f\x8b"[..], b"PK", b"\x28\xb5\x2f\xfd", b"\xfd7zXZ"].iter().any(|m| data.starts_with(m));
+            blob |= [".bin", ".dat", ".cfg", ".tmp"].contains(&mext.as_str()) && data.len() >= 4096 && !packed && entropy(&data) > 7.8;
+            runs |= mext == ".class" && [&b"java/lang/ProcessBuilder"[..], b"defineClass"].iter().any(|k| data.windows(k.len()).any(|w| w == *k));
+        }
+        // the real one is net.fabricmc
+        if mname == "META-INF/MANIFEST.MF" && data.windows(23).any(|w| w == b"Main-Class: net.fabric.") {
+            found.push(finding("suspicious", "Java program that poses as the Fabric mod loader", shown_base));
+        }
         found.extend(member_findings(&data, &mext, ext, &shown, sigs, scanner));
         found.extend(scan_bytes(&data, &mext, &shown, sigs, scanner, depth + 1));
+    }
+    if blob && runs {
+        found.push(finding("suspicious", "Game mod that unpacks and runs hidden code", shown_base));
     }
     found
 }

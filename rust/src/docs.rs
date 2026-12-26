@@ -46,6 +46,18 @@ fn names_program(data: &[u8], wide: bool) -> bool {
 
 const PDF_KEYS: [&[u8]; 6] = [b"OpenAction", b"AA", b"JavaScript", b"JS", b"Launch", b"EmbeddedFile"];
 
+/// Whether an /AA is that of a form field, `<</F 37 0 R/K 38 0 R>>` and nothing else: scripts that format or check what
+/// is typed (a date), not ones that run on opening.
+fn field_actions(aa: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&aa[..aa.len().min(120)]);
+    let Some((dict, _)) = head.trim_start().strip_prefix("<<").and_then(|h| h.split_once(">>")) else { return false };
+    let mut keys = dict.trim().split('/');
+    keys.next() == Some("") && keys.all(|k| {
+        let t: Vec<&str> = k.split_whitespace().collect();
+        matches!(t[..], ["K" | "F" | "V", a, b, "R"] if a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok())
+    })
+}
+
 /// Which of PDF_KEYS appear as names outside streams (with `#xx` escapes decoded, so /J#61vaScript counts),
 /// and whether an uncompressed stream starts with an MZ header.
 fn pdf_scan(data: &[u8]) -> ([bool; 6], bool) {
@@ -76,7 +88,7 @@ fn pdf_scan(data: &[u8]) -> ([bool; 6], bool) {
                 i += 1;
             }
         }
-        if let Some(k) = PDF_KEYS.iter().position(|k| *k == name.as_slice()) {
+        if let Some(k) = PDF_KEYS.iter().position(|k| *k == name.as_slice()).filter(|&k| k != 1 || !field_actions(&data[i..])) {
             seen[k] = true;
         }
     }
@@ -1013,6 +1025,11 @@ pub mod tests {
                    ["Document: PDF runs JavaScript on open"]);
         // hex-escaped names
         assert_eq!(check(b"%PDF-1.4\n<</AA<</O<</S/J#61vaScript/J#53 (x)>>>>>>"), ["Document: PDF runs JavaScript on open"]);
+        // a form's date field formats what is typed
+        assert!(check(b"%PDF-1.4\n<</FT/Tx/AA<</F 7 0 R /K 8 0 R>>>>\n<</S/JavaScript/JS 9 0 R>>").is_empty());
+        for aa in ["<</O 7 0 R>>", "<</F 7 0 R/O 8 0 R>>", "<</F 7 0 R/#4f 8 0 R>>", "7 0 R", "<</F<</O 7 0 R>>>>"] {
+            assert_eq!(check(format!("%PDF-1.4\n<</AA {aa}>>\n<</S/JavaScript/JS 9 0 R>>").as_bytes()).len(), 1, "{aa}");
+        }
         assert_eq!(check(b"%PDF-1.4\n<</OpenAction<</S/Launch/F(cmd.exe)>>>>"), ["Document: PDF launches a program"]);
         assert_eq!(check(b"%PDF-1.4\n<</Type/EmbeddedFile/Length 4>>stream\nMZ\x90\0endstream"),
                    ["Suspicious document: PDF carries a program"]);

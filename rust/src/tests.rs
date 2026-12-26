@@ -2346,6 +2346,35 @@ fn wrapper_installers_are_flagged() {
 }
 
 #[test]
+fn mods_that_hide_their_code_are_flagged() {
+    let s = sigs(None);
+    let noise: Vec<u8> = (0..8192u32).map(|i| Sha256::digest(i.to_le_bytes())[0]).collect();
+    let jar = |files: &[(&str, &[u8])]| {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        for (n, b) in files {
+            z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, b).unwrap();
+        }
+        engine::check_bytes(&z.finish().unwrap().into_inner(), "m.jar", &s, &mut engine::Scanners::new(&s)).into_iter().map(|f| f.name).collect::<Vec<_>>()
+    };
+    let (info, loader) = (("fabric.mod.json", &b"{}"[..]), ("a/L.class", &b"\xca\xfe\xba\xbe defineClass"[..]));
+    assert_eq!(jar(&[info, loader, ("a/vault.bin", &noise)]), ["Game mod that unpacks and runs hidden code"]);
+    assert!(jar(&[info, loader, ("a/map.bin", &[7; 8192])]).is_empty());
+    assert!(jar(&[info, loader, ("a/map.dat", &[b"\x1f\x8b", &noise[..]].concat())]).is_empty());
+    assert!(jar(&[info, ("a/L.class", b"\xca\xfe\xba\xbe"), ("a/vault.bin", &noise)]).is_empty());
+    assert!(jar(&[loader, ("a/vault.bin", &noise)]).is_empty()); // not a mod
+    assert_eq!(jar(&[("META-INF/MANIFEST.MF", b"Main-Class: net.fabric.abc\r\n")]), ["Java program that poses as the Fabric mod loader"]);
+    assert!(jar(&[("META-INF/MANIFEST.MF", b"Main-Class: net.fabricmc.loader.Main\r\n")]).is_empty());
+}
+
+#[test]
+fn known_clean_files_on_the_list_are_no_malware() {
+    let (elevate, other) = ("9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37", "ab".repeat(32));
+    let k = Known::parse(&format!("{elevate}\n{other}\n"));
+    assert!(k.get(elevate).is_none() && k.get(&other).is_some());
+}
+
+#[test]
 fn self_unpacking_node_scripts_and_spying_extensions_are_flagged() {
     let node = |line: &str| format!("const c = require('child_process');\nconst f = new Function('a', 'b'); new Function('x'); eval(String.fromCharCode(1)); var d='{line}';");
     let hit = |code: &str| crate::script::tricks(code.as_bytes(), ".js").iter().any(|h| h.contains("Node.js"));
