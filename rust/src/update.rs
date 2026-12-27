@@ -203,6 +203,29 @@ fn sha256_tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_ascii_hexdigit()).filter(|h| h.len() == 64).map(str::to_lowercase).collect()
 }
 
+/// When the newest signatures were published ("Sat, 26 Dec 2026 12:58:38 GMT"): asks for the file's headers only, so
+/// the app can say that there are new ones and leave the download to the user. None: offline.
+pub fn published() -> Option<String> {
+    last_modified(&String::from_utf8_lossy(&fetch_within(BUNDLE_URL, None, &["--head", "--max-time", "30"]).ok()?))
+}
+
+/// The date in the last answer's headers (the first ones are redirects).
+fn last_modified(headers: &str) -> Option<String> {
+    headers.lines().rev().filter_map(|l| l.split_once(':')).find(|(k, _)| k.eq_ignore_ascii_case("last-modified")).map(|(_, v)| v.trim().to_string())
+}
+
+#[test]
+fn publishing_date_is_read_from_the_last_answer() {
+    let h = "HTTP/1.1 302 Found\r\nLast-Modified: Mon, 01 Jan 2024 00:00:00 GMT\r\n\r\nHTTP/1.1 200 OK\r\nlast-modified: Sat, 26 Dec 2026 12:58:38 GMT\r\nETag: x\r\n\r\n";
+    assert_eq!(last_modified(h).unwrap(), "Sat, 26 Dec 2026 12:58:38 GMT");
+    assert!(last_modified("HTTP/1.1 200 OK\r\n\r\n").is_none());
+}
+
+/// Whether the ClamAV rules here were made for another version of the app, which can't use them.
+pub fn other_format(meta: &Value) -> bool {
+    meta["clam_body_ver"].as_str().is_some_and(|v| !v.ends_with(CLAM_FORMAT))
+}
+
 /// Downloads the hourly list of the newest malware hashes into fresh.txt. Ok(false): it hadn't changed.
 pub fn update_fresh(dir: &Path) -> Result<bool, String> {
     let text = String::from_utf8_lossy(&fetch_signed(FRESH_URL)?).into_owned();

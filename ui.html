@@ -98,6 +98,7 @@
   .progress { height: 0; opacity: 0; visibility: hidden; overflow: hidden; transition: height .35s var(--spring), opacity .25s; }
   body.scanning .progress { height: 52px; opacity: 1; visibility: visible; margin-top: 14px; }
   .prow { display: flex; align-items: center; gap: 12px; }
+  .news { display: flex; align-items: center; gap: 20px; } .news > div { flex: 1; } .news b { font-weight: 600; font-size: 14.5px; } .news small { display: block; color: var(--muted-fg); font-size: 13px; line-height: 1.45; margin-top: 2px; } .news .track { flex: 0 0 140px; }
   .track { flex: 1; height: 4px; border-radius: 99px; background: var(--muted); overflow: hidden; }
   .track i { display: block; width: 30%; height: 100%; border-radius: 99px; background: linear-gradient(90deg, transparent, var(--primary), transparent); animation: slide 1.4s cubic-bezier(.45, 0, .55, 1) infinite; }
   @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
@@ -348,6 +349,10 @@
       <div class="progress"><div class="prow"><div class="track"><i></i></div><button class="stop" id="stop">Stop</button></div><div class="now" id="now"></div></div>
     </div>
   </div>
+  <div class="box news" id="news" role="status" hidden>
+    <div><b id="newsHead"></b><small id="newsText"></small></div>
+    <div class="track" id="newsBar"><i></i></div><button class="btn ghost" id="newsGo">Update now</button>
+  </div>
   <div class="stats">
     <div class="stat sig"><span>Signatures</span><b id="sigs">–</b><small id="rules">loading…</small></div>
     <div class="stat"><span>Scanned</span><b id="files">0</b><small id="last">never</small></div>
@@ -485,7 +490,7 @@
     </div>
     <div class="pane" role="tabpanel" id="p-sigs" aria-labelledby="t-sigs">
     <div class="group"><h2>Signatures</h2>
-      <div class="toggle src"><div><b>Daily signature updates</b><small>Malware hashes, YARA rules, and the newest MalwareBazaar samples and URLhaus addresses, prepared by Spinykit every day. Nothing to set up.</small></div><span class="pill" id="srcPill">Active</span></div>
+      <div class="toggle src"><div><b>Signatures from Spinykit</b><small>Malware hashes, YARA rules, and the newest MalwareBazaar samples and URLhaus addresses, prepared several times a day. Spinykit tells you when there are new ones, you choose when to download them.</small></div><span class="pill" id="srcPill">Active</span></div>
       <details class="own">
         <summary class="toggle"><div><b>Use your own abuse.ch key</b><small>Advanced. Build signatures on this PC, straight from abuse.ch.</small></div>
           <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
@@ -640,7 +645,19 @@
     return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
   }
 
-  const showAge = info => $('updTag').textContent = $('upd').classList.contains('busy') ? 'updating…' : info.updated ? `updated ${ago(info.updated)}` : 'never updated';
+  // how old the signatures are, and whether to offer new ones; the user decides when to download them
+  function showAge(info) {
+    const busy = $('upd').classList.contains('busy'), days = Math.floor((Date.now() / 1000 - info.updated) / 86400);
+    const fresh = Date.parse(info.published) / 1000 > info.updated, old = days >= 7;  // published is null when offline
+    $('updTag').textContent = busy ? 'updating…' : fresh ? 'new ones ready' : info.updated ? `updated ${ago(info.updated)}` : 'never updated';
+    $('news').hidden = info.missing || !(busy || fresh || old || info.damaged);  // missing: the headline tells about the download
+    $('newsBar').hidden = !busy; $('newsGo').hidden = busy;
+    const from = new Date(info.updated * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+    [$('newsHead').textContent, $('newsText').textContent] = busy ? ['Updating the signatures…', 'This can take a few minutes. You can keep using Spinykit.']
+      : info.damaged ? ['Your signatures need an update', 'Some of the files are damaged or made for another version of Spinykit, so it finds less malware than it could.']
+      : old ? [`Your signatures are ${days} days old`, `They are from ${from}. Spinykit still protects you, but it can miss malware that came out since.`]
+      : ['New signatures are ready', `Yours are from ${from}. The new ones also know the latest malware.`];
+  }
   function showInfo(info) {
     if (!info.welcomed && $('tour').hidden && !showInfo.toured) { showInfo.toured = true; setTimeout(tour, 600); }
     if (info.version) $('ver').textContent = $('aVer').textContent = info.version;
@@ -806,6 +823,7 @@
       }
     },
     quarantined(n) { $('qCount').textContent = n; },
+    signatures(info) { showAge(pc = info); },
     updated(info, error) {
       $('upd').classList.remove('busy');
       const first = !pc.rules;
@@ -848,7 +866,7 @@
   function update() {
     if ($('upd').classList.contains('busy')) return;
     $('upd').classList.add('busy');
-    $('updTag').textContent = 'updating…';
+    showAge(pc);
     log('m', '$', 'Downloading the latest signatures.');
     if (waiting()) {
       setState('idle', 'Getting the <em>signatures</em>…', 'Puff downloads the malware signatures first, so a scan knows what to look for. On a slow connection this takes a few minutes. Scans can start right after.');
@@ -868,12 +886,12 @@
     quickNext = false;
   }
 
-  // The app often stays open for days (started with Windows): every 10 minutes, is an update or a scheduled scan due?
+  // The app often stays open for days (started with Windows): every 10 minutes, is a scheduled scan due?
   async function tick() {
     if ($('full').disabled) return;
     const info = await api().info();
     showAge(info);
-    if (info.stale && Date.now() - updateTried > 3600000) return update();
+    if (info.missing && Date.now() - updateTried > 3600000) return update();  // the first download failed
     const what = dueScan(info);
     if (what) auto(what);
   }
@@ -909,7 +927,7 @@
     ['qView', 'Quarantine', 'Threats are locked away', "Anything dangerous goes here, where it can't run. Restore it if you trust it, or delete it for good."],
     ['nView', 'Detections', 'What protection caught', 'Real-time protection watches new files and programs. Anything it blocks or finds suspicious shows up here.'],
     ['iView', 'Notifications', 'Finished scans', 'Every finished scan and USB check leaves a line here.'],
-    ['sView', 'Settings', 'Set it and forget it', 'Real-time protection, daily scans and signature updates are on by default. Signatures update by themselves every day.'],
+    ['sView', 'Settings', 'Set it and forget it', 'Real-time protection and daily scans are on by default. When new signatures are ready, Spinykit tells you and you choose when to update.'],
     [null, 'All set', 'Puff is on watch', 'Spinykit keeps running in the tray when you close the window. Run a quick scan now to see it work.'],
   ];
   function tour() {
@@ -1143,7 +1161,7 @@
     };
     $('stop').onclick = () => { $('stop').disabled = true; $('now').textContent = 'Stopping…'; api().stop(); };
     $('qall').onclick = quarantineAll;
-    $('upd').onclick = update;
+    $('upd').onclick = $('newsGo').onclick = update;
     $('nAll').onchange = e => { for (const c of $('nlist').querySelectorAll('input')) c.checked = e.target.checked; selection(); };
     $('nQsel').onclick = () => noteAct(picked(), 'q');
     $('nQall').onclick = async () => {
@@ -1190,9 +1208,9 @@
     $('exAdd').onclick = async () => excluded(await api().exclude_add());
     for (const a of document.querySelectorAll('nav [data-view]')) a.onclick = () => show(a.dataset.view);
     for (const id of ['quick', 'full', 'custom']) $(id).disabled = false;
-    if (info.stale) update();                 // signatures older than a day, or never downloaded
+    if (info.missing) update();             // never downloaded: without them there is hardly any protection
     if (await ui.open()) {}                 // started from Explorer's menu: that scan comes first
-    else if (info.stale) {}                 // updating first: tick starts the scan after
+    else if (info.missing) {}               // updating first: tick starts the scan after
     else if (dueScan(info)) auto(dueScan(info));
     setInterval(tick, 600000);
   });

@@ -71,6 +71,7 @@ struct App {
     updating: Mutex<()>, // one signature update at a time; scans go on meanwhile
     stop: AtomicBool,
     paused: AtomicU64, // real-time protection is off until this time (epoch seconds); not saved, a restart ends it
+    published: Mutex<Option<String>>, // when the newest signatures came out, as the last look said
     settings: Mutex<Value>,
     notes: Mutex<()>, // notifications.json is written from several threads
     proxy: Mutex<EventLoopProxy<UserEvent>>,
@@ -218,8 +219,11 @@ impl App {
             "hashes": sigs.known.len(), "rules": sigs.rules.as_ref().map_or(0, |r| r.iter().len()),
             "clam": sigs.clam.as_ref().map_or(0, |c| c.len()),
             "deep": if update::has_body_rules(&data_dir()) { meta["clam_body"].as_u64().unwrap_or(0) } else { 0 },
-            "release": meta["rules"], "updated": updated, "stale": (now() - updated > 86400.0 || sigs.rules.is_none() || !sigs.changed.is_empty()) && std::env::var_os("SPINY_NO_UPDATE").is_none(), // env: UI tests
-            "abuse_key": s["abuse_key"].as_str().is_some_and(|k| !k.is_empty()), // only whether one is set // no rules (deleted, quarantined): fetch again
+            "release": meta["rules"], "updated": updated, "published": self.published.lock().unwrap().clone(),
+            // no rules at all (a new installation, or something deleted them): the only time they are downloaded unasked
+            "missing": sigs.rules.is_none() && std::env::var_os("SPINY_NO_UPDATE").is_none(), // env: UI tests
+            "damaged": !sigs.changed.is_empty() || update::other_format(&meta),
+            "abuse_key": s["abuse_key"].as_str().is_some_and(|k| !k.is_empty()), // only whether one is set
             "cloud": s["cloud"], "realtime": s["realtime"], "daily": s["daily"], "usb": s["usb"], "weekly": s["weekly"], "autostart": sys::get_autostart("Spinykit"),
             "windows": true, "welcomed": s["welcomed"].as_bool().unwrap_or(false),
             "last_quick": s["last_quick"], "last_full": s["last_full"], "scan_hour": s["scan_hour"], "weekly_day": s["weekly_day"], "hold": self.hold(),
@@ -386,16 +390,13 @@ impl App {
             None => update::update_signatures(&data_dir()).err(),
         }.map(|e| if e.contains("curl:") { format!("Could not download the signatures. Check the internet connection, then click Signatures to try again. ({e})") } else { e });
         if error.is_none() {
+            let _ = update::update_fresh(&data_dir()); // hours-old malware by hash; best effort
             *self.sigs.lock().unwrap() = Some(Arc::new(update::load_sigs(&data_dir(), false)));
         }
         self.js("updated", &[self.info(), json!(error)]);
         match &error {
             None => self.notify("Signatures updated", "Spinykit has the latest malware signatures."),
             Some(e) => if !retry { self.notify("Update failed", e) },
-        }
-        if let Some(tag) = update::newer_app() {
-            self.js("newVersion", &[json!(tag)]);
-            self.notify("A new Spinykit is out", &format!("Version {tag} is ready to download."));
         }
     }
 
@@ -1149,7 +1150,7 @@ fn main() -> wry::Result<()> {
     }
     let app = Arc::new(App {
         sigs: Mutex::new(None), loaded: Condvar::new(), busy: Mutex::new(()), updating: Mutex::new(()), stop: AtomicBool::new(false), paused: AtomicU64::new(0),
-        settings: Mutex::new(settings), notes: Mutex::new(()), proxy: Mutex::new(event_loop.create_proxy()),
+        published: Mutex::new(None), settings: Mutex::new(settings), notes: Mutex::new(()), proxy: Mutex::new(event_loop.create_proxy()),
         open: Mutex::new(scan),
     });
     {
@@ -1203,13 +1204,19 @@ fn main() -> wry::Result<()> {
                 std::thread::sleep(Duration::from_secs(60));
             });
             let fresh = app.clone();
-            std::thread::spawn(move || loop {
+            std::thread::spawn(move || for hour in 0u64.. {
                 let days = fresh.settings.lock().unwrap()["keep_days"].as_u64().unwrap_or(0);
                 match store::clean_quarantine(&App::qdir(), days) { 0 => {} n => log_event(&format!("{n} quarantined files older than {days} days deleted")) }
-                // hours-old malware by hash, between the daily updates; skipped while a scan or update runs
-                if std::env::var_os("SPINY_NO_UPDATE").is_none() && let Ok(_busy) = fresh.busy.try_lock() && let Ok(_updating) = fresh.updating.try_lock()
-                    && update::update_fresh(&data_dir()) == Ok(true) {
-                    *fresh.sigs.lock().unwrap() = Some(Arc::new(update::load_sigs(&data_dir(), false)));
+                if std::env::var_os("SPINY_NO_UPDATE").is_none() {
+                    // only looks whether there are new signatures; the user decides when to download them
+                    if let Some(date) = update::published() {
+                        *fresh.published.lock().unwrap() = Some(date);
+                        fresh.js("signatures", &[fresh.info()]);
+                    }
+                    if hour % 24 == 0 && let Some(tag) = update::newer_app() {
+                        fresh.js("newVersion", &[json!(tag)]);
+                        fresh.notify("A new Spinykit is out", &format!("Version {tag} is ready to download."));
+                    }
                 }
                 std::thread::sleep(Duration::from_secs(3600));
             });

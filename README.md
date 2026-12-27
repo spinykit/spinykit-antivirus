@@ -30,7 +30,7 @@ Spinykit runs next to Microsoft Defender and does not replace it: leave Defender
 - ✅ **Archives and installers** opened in memory: zip, rar, 7z, cab, tar, iso, self-extractors, UPX, NSIS, PyInstaller, .NET bundles
 - ✅ **Right-click scan** of any file or folder in Explorer
 - ✅ **Quarantine** that locks threats away and can restore them
-- ✅ **Daily signature updates**, ready-made and signed: anything not signed by us is refused
+- ✅ **New signatures every day**, ready-made and signed: Spinykit tells you, you choose when to download them, and anything not signed by us is refused
 - ✅ **Lives in the tray** with Windows notifications when a scan or update ends
 
 ## Signatures
@@ -44,13 +44,13 @@ Spinykit runs next to Microsoft Defender and does not replace it: leave Defender
 
 The bundle is rebuilt several times a day by [GitHub Actions](.github/workflows/signatures.yml) and published as the [`signatures`](https://github.com/spinykit/spinykit-antivirus/releases/tag/signatures) release.
 
-**ClamAV**'s signatures (about 3.2 million, plus 400,000 rules that look inside files) come as a separate signed download of about 170 MB, rebuilt every week. Spinykit gets it by itself from version 1.0.0 on.
+**ClamAV**'s signatures (about 3.2 million, plus 400,000 rules that look inside files) come as a separate signed download of about 170 MB, rebuilt every week. From version 1.0.0 on, Spinykit gets it with your signature updates.
 
 ## Download
 
 1. **[Download SpinykitSetup.exe](https://github.com/spinykit/spinykit-antivirus/releases/latest/download/SpinykitSetup.exe)**
 2. Open it. Windows will probably say "Windows protected your PC", because the installer is not code-signed yet. Click **More info → Run anyway**.
-3. Click **Install**. No admin password needed, and signatures update by themselves.
+3. Click **Install**. No admin password needed. The first signatures download by themselves, later ones when you choose.
 
 ## Privacy
 

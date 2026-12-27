@@ -48,7 +48,7 @@ jobs:
         shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh release view signatures || gh release create signatures --title "Signatures (automatic, not a download)" --notes "The app downloads this bundle by itself every day. To install Spinykit, use the latest release instead." --prerelease
+          gh release view signatures || gh release create signatures --title "Signatures (automatic, not a download)" --notes "The app downloads this bundle for you. To install Spinykit, use the latest release instead." --prerelease
           gh release upload signatures signatures.zip* --clobber
 
   # ClamAV's signatures (GPL-2.0) as a download of their own. Off until the repository variable PUBLISH_CLAMAV is
