@@ -299,6 +299,9 @@ fn locked(exe: &Path) -> bool {
         || std::env::current_exe().is_ok_and(|me| me == exe)
 }
 
+/// Processor use of every process, in percent of the whole processor, as `apps` measured it last.
+static CPU: std::sync::Mutex<BTreeMap<u32, f64>> = std::sync::Mutex::new(BTreeMap::new());
+
 /// Every running program this user may ask about, the ones that belong to Windows as one entry.
 pub fn apps() -> Vec<Running> {
     use std::collections::HashMap;
@@ -307,7 +310,7 @@ pub fn apps() -> Vec<Running> {
     static LAST: Mutex<Option<(Instant, HashMap<u32, u64>)>> = Mutex::new(None);
     static NAMES: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
     let mut last = LAST.lock().unwrap();
-    let (mut times, mut out) = (HashMap::new(), BTreeMap::<PathBuf, Running>::new());
+    let (mut times, mut out, mut load) = (HashMap::new(), BTreeMap::<PathBuf, Running>::new(), BTreeMap::new());
     // 100 ns units one processor thread had since the last call, times the threads there are
     let span = last.as_ref().map_or(f64::INFINITY, |(t, _)| t.elapsed().as_nanos() as f64 / 100.0 * crate::engine::cpu_threads() as f64);
     for (path, pids) in running_programs() {
@@ -323,11 +326,14 @@ pub fn apps() -> Vec<Running> {
             app.mb += bytes >> 10; // KB while adding up
             // a process that is new, or has the number of one that ended, counts from its next time on
             let before = last.as_ref().and_then(|(_, t)| t.get(&pid)).copied().unwrap_or(time);
-            app.cpu += time.saturating_sub(before) as f64 / span * 100.0;
+            let cpu = time.saturating_sub(before) as f64 / span * 100.0;
+            load.insert(pid, cpu);
+            app.cpu += cpu;
             times.insert(pid, time);
         }
     }
     *last = Some((Instant::now(), times));
+    *CPU.lock().unwrap() = load;
     out.into_values().filter(|a| a.processes > 0).map(|a| Running { mb: a.mb >> 10, ..a }).collect()
 }
 
@@ -371,6 +377,106 @@ fn description(exe: &Path) -> String {
     if text.is_empty() { file } else { text.chars().take(80).collect() }
 }
 
+/// One process of a program, for the list behind "10 processes".
+pub struct Process {
+    pub pid: u32,
+    pub what: String,
+    pub mb: u64,
+    pub cpu: f64,
+}
+
+/// The processes of a program, with what tells them apart: the window's title, a browser part's job or what it was started with.
+pub fn processes(exe: &Path) -> Vec<Process> {
+    let load = CPU.lock().unwrap().clone();
+    let pids = if exe == Path::new("Windows") { running_programs().into_iter().filter(|(p, _)| part_of_windows(p)).flat_map(|(_, v)| v).collect() }
+        else { running_programs().remove(exe).unwrap_or_default() };
+    let titles = window_titles();
+    pids.into_iter().filter_map(|pid| {
+        let what = if exe == Path::new("Windows") { image(pid)?.file_name()?.to_string_lossy().into_owned() }
+            else { titles.get(&pid).cloned().unwrap_or_else(|| job(&command_line(pid).unwrap_or_default())) };
+        Some(Process { pid, what, mb: use_of(pid)?.0 >> 20, cpu: load.get(&pid).copied().unwrap_or(0.0) })
+    }).collect()
+}
+
+/// What a command line says about its process.
+fn job(line: &str) -> String {
+    let line = line.trim();
+    let args = match line.strip_prefix('"') {
+        Some(rest) => rest.split_once('"').map_or("", |(_, a)| a),
+        None => line.to_ascii_lowercase().find(".exe").map_or("", |i| &line[i + 4..]),
+    }.trim();
+    let kind = args.split_whitespace().find_map(|a| a.strip_prefix("--type="));
+    match kind {
+        _ if args.is_empty() => "Main process".into(),
+        Some("renderer") if args.contains("--extension-process") => "Extension".into(),
+        Some("renderer") => "Page or tab".into(),
+        Some("gpu-process") => "Graphics".into(),
+        Some("crashpad-handler") => "Crash reporter".into(),
+        Some("utility") if args.contains("network.mojom") => "Network".into(),
+        Some("utility") if args.contains("audio.mojom") => "Sound".into(),
+        Some(_) => "Helper".into(),
+        None => args.chars().take(160).collect(),
+    }
+}
+
+/// {process: title of its topmost visible window}
+fn window_titles() -> BTreeMap<u32, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible};
+    unsafe extern "system" fn each(hwnd: *mut c_void, out: isize) -> i32 {
+        let (mut pid, mut text) = (0u32, [0u16; 200]);
+        unsafe {
+            let out = &mut *(out as *mut BTreeMap<u32, String>); // ours, for as long as EnumWindows runs
+            let n = if IsWindowVisible(hwnd) != 0 { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) } else { 0 };
+            if n > 0 {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                out.entry(pid).or_insert_with(|| String::from_utf16_lossy(&text[..n as usize]));
+            }
+        }
+        1
+    }
+    let mut out = BTreeMap::new();
+    unsafe { EnumWindows(Some(each), &mut out as *mut _ as isize) };
+    out
+}
+
+/// Ends the given processes of a program; a number that belongs to another program by now is left alone. Returns how many still run.
+pub fn end_processes(exe: &Path, pids: &[u32]) -> usize {
+    if locked(exe) { return pids.len() }
+    pids.iter().filter(|pid| image(**pid).is_some_and(|p| p == exe) && !kill(**pid)).count()
+}
+
+/// A program's icon, ICON x ICON pixels, 4 bytes each: red, green, blue, opacity.
+pub const ICON: usize = 48;
+pub fn icon(exe: &Path) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW};
+    let mut path = wide(exe);
+    if path.len() > 260 { return None } // the call takes a fixed 260 characters
+    path.resize(260, 0);
+    unsafe {
+        let mut h: HICON = std::ptr::null_mut();
+        let n = PrivateExtractIconsW(path.as_ptr().cast(), 0, ICON as i32, ICON as i32, &mut h, std::ptr::null_mut(), 1, 0);
+        if n == 0 || n == u32::MAX || h.is_null() { return None }
+        let mut info: ICONINFO = std::mem::zeroed();
+        let mut px = vec![0u8; ICON * ICON * 4];
+        let mut ok = false;
+        if GetIconInfo(h, &mut info) != 0 {
+            let mut b: BITMAPINFO = std::mem::zeroed();
+            b.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: ICON as i32, biHeight: -(ICON as i32), biPlanes: 1, biBitCount: 32, ..Default::default() };
+            let dc = GetDC(std::ptr::null_mut());
+            ok = !info.hbmColor.is_null() && GetDIBits(dc, info.hbmColor, 0, ICON as u32, px.as_mut_ptr().cast(), &mut b, DIB_RGB_COLORS) == ICON as i32;
+            ReleaseDC(std::ptr::null_mut(), dc);
+            if !info.hbmColor.is_null() { DeleteObject(info.hbmColor); }
+            DeleteObject(info.hbmMask);
+        }
+        DestroyIcon(h);
+        // old icons without an opacity of their own would be invisible: the page shows the letter instead
+        if !ok || px.iter().skip(3).step_by(4).all(|a| *a == 0) { return None }
+        for p in px.chunks_exact_mut(4) { p.swap(0, 2) }
+        Some(px)
+    }
+}
+
 /// Asks every program except the one in front to give back memory it isn't using right now. Returns the MB that got free.
 /// It comes back as programs need it, so this helps once, before something big, not as a habit.
 pub fn free_memory() -> u64 {
@@ -410,11 +516,28 @@ fn programs_are_listed_and_ended_but_not_windows_or_us() {
     assert!(app.processes == 2 && !app.locked && !app.name.is_empty());
     assert!(list.iter().filter(|a| a.name == "Windows").count() == 1 && list.iter().any(|a| a.mb > 0));
     assert!(list.iter().all(|a| !a.name.contains('\0')));
-    assert!(end_app(&exe) && a.try_wait().unwrap().is_some() && b.try_wait().unwrap().is_some());
+    // one of the two, and nothing that belongs to another program
+    let both = processes(&exe);
+    assert!(both.len() == 2 && both.iter().all(|p| p.what == "-n 30 127.0.0.1"));
+    assert_eq!(end_processes(&exe, &[a.id(), windows.id()]), 0);
+    assert!(a.try_wait().unwrap().is_some() && b.try_wait().unwrap().is_none() && windows.try_wait().unwrap().is_none());
+    assert_eq!(end_processes(&ping, &[windows.id()]), 1);
+    let mut c = start(&exe);
+    assert!(end_app(&exe) && c.try_wait().unwrap().is_some() && b.try_wait().unwrap().is_some());
     assert!(!end_app(&ping) && windows.try_wait().unwrap().is_none());
     assert!(!end_app(&std::env::current_exe().unwrap()));
     windows.kill().unwrap();
     let _ = (windows.wait(), std::fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn processes_are_named_and_icons_read() {
+    assert_eq!(job(r#""C:\a b\chrome.exe" --type=renderer --lang=en"#), "Page or tab");
+    assert_eq!(job(r#""C:\a b\chrome.exe" --type=renderer --extension-process"#), "Extension");
+    assert_eq!((job(r"C:\x\Node.EXE  server.js"), job(r#""C:\x\a.exe""#)), ("server.js".into(), "Main process".into()));
+    let px = icon(&PathBuf::from(std::env::var("SystemRoot").unwrap()).join("explorer.exe")).unwrap();
+    assert!(px.len() == ICON * ICON * 4 && px.chunks_exact(4).any(|p| p[3] == 255) && px.chunks_exact(4).any(|p| p[3] == 0));
+    assert!(icon(Path::new(r"C:\no\such.exe")).is_none());
 }
 
 /// Sends the path of every file created, written, renamed or deleted under `root` (Windows change notifications,

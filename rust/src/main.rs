@@ -347,6 +347,13 @@ impl App {
                     "mb": a.mb, "cpu": a.cpu, "locked": a.locked})).collect::<Vec<_>>()})
             }
             "free_memory" => json!(sys::free_memory()),
+            "processes" => json!(sys::processes(std::path::Path::new(&arg(0))).iter()
+                .map(|p| json!({"pid": p.pid, "what": p.what, "mb": p.mb, "cpu": p.cpu})).collect::<Vec<_>>()),
+            "end_processes" => {
+                let pids: Vec<u32> = args.get(1).and_then(Value::as_array).into_iter().flatten().filter_map(|p| p.as_u64()?.try_into().ok()).collect();
+                json!(sys::end_processes(std::path::Path::new(&arg(0)), &pids))
+            }
+            "app_icon" => json!(sys::icon(std::path::Path::new(&arg(0))).map(hex::encode)),
             "end_app" => json!(sys::end_app(std::path::Path::new(&arg(0)))),
             "forget" => {
                 store::forget(&arg(0), &Self::qdir());

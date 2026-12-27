@@ -163,7 +163,16 @@
   .app { grid-template-columns: 40px minmax(0, 1fr) 96px 72px 164px; } .app:hover { border-color: rgb(232 178 104 / .3); }
   .app .qicon { color: var(--primary); background: var(--accent); border-color: transparent; font: 600 16px var(--display); }
   .use { text-align: right; } .use b { font-variant-numeric: tabular-nums; font-size: 13.5px; } .use .bar { margin-top: 6px; } .use small { color: var(--muted-fg); font-size: 11.5px; }
-  .app .row { justify-content: flex-end; }
+  .app .row { justify-content: flex-end; } .app canvas { width: 26px; height: 26px; } .app .qicon.pic { background: var(--card2); }
+  .live { gap: 8px; position: relative; }
+  .qitem .more { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 0; border: 0; background: none; border-radius: 4px; font: 11.5px var(--mono); color: var(--muted-fg); cursor: pointer; }
+  .qitem .more::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); transition: transform .2s; }
+  .qitem .more[aria-expanded=true]::after { transform: translateY(1px) rotate(225deg); } .qitem .more:hover { color: var(--primary); }
+  .procs { grid-column: 1 / -1; border-top: 1px solid var(--border); padding-top: 8px; }
+  .plist { max-height: 264px; overflow-y: auto; }
+  .proc { display: grid; grid-template-columns: 18px minmax(0, 1fr) 64px 72px 48px; gap: 12px; align-items: center; min-height: 32px; padding: 0 8px 0 11px; border-radius: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+  label.proc { cursor: pointer; } .proc:hover { background: var(--card2); } .proc span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .proc span + span { text-align: right; color: var(--muted-fg); }
+  .pfoot { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 0 11px; } .pfoot label { display: flex; align-items: center; gap: 12px; font-size: 13px; cursor: pointer; } .qitem .pfoot .btn { height: 32px; padding: 0 12px; font: 600 13px var(--body); } .qitem .pfoot .btn:not(:disabled) { background: var(--red); color: #1d0b09; border-color: transparent; }
   .nbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .nbar .btn { height: 34px; font-size: 13px; border-radius: 9px; }
   .nbar label { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-right: 8px; cursor: pointer; }
@@ -415,6 +424,8 @@
   </div>
   <div class="nbar">
     <input type="search" id="appFind" placeholder="Find an app" aria-label="Find an app" spellcheck="false" autocomplete="off">
+    <label class="sw live" title="Off: the list stands still until you refresh it"><input type="checkbox" id="live"><span class="switch"></span>Live</label>
+    <button class="btn ghost" id="appsAgain" hidden>Refresh</button>
     <span class="sorts" role="group" aria-label="Sort by"><button type="button" data-sort="mb" aria-pressed="true">Memory</button><button type="button" data-sort="cpu" aria-pressed="false">Processor</button></span>
   </div>
   <div class="qlist" id="apps"></div>
@@ -552,10 +563,11 @@
 <template id="atpl">
   <div class="qitem app">
     <div class="qicon" aria-hidden="true"></div>
-    <div><b></b><div class="meta"></div></div>
+    <div><b></b><button type="button" class="meta more" aria-expanded="false"></button></div>
     <div class="use"><b class="ram"></b><div class="bar"><i></i></div></div>
     <div class="use cpu"><b></b><small>processor</small></div>
     <div class="row"><button class="where">Show</button><button class="look">Scan</button><button class="del">End</button></div>
+    <div class="procs" hidden><div class="plist"></div><div class="pfoot"><label><input type="checkbox" class="check">Select all</label><button class="btn danger" disabled>End selected</button></div></div>
   </div>
 </template>
 
@@ -1026,15 +1038,15 @@
     if (id === 'sView') { renderExcludes(); renderWatched(); fillLimits(); }  // unsaved limits are dropped
   }
 
-  // memory and apps: read every 2 seconds, only while the page is on screen
-  let sortBy = 'mb', appsTimer;
+  // memory and apps: read every 2 seconds, only while the page is on screen and Live is on
+  let sortBy = 'mb', appsTimer, live = localStorage.getItem('live') !== 'off';
   const gb = mb => mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`, rows = new Map();
   async function loadApps() {
     clearTimeout(appsTimer);
     if ($('mView').classList.contains('hidden')) return;
     if (!document.hidden) renderApps(await api().apps());
     clearTimeout(appsTimer);
-    appsTimer = setTimeout(loadApps, 2000);
+    if (live) appsTimer = setTimeout(loadApps, 2000);
   }
   function renderApps({ total, free, apps }) {
     const used = total - free, list = $('apps'), find = $('appFind').value.trim().toLowerCase();
@@ -1049,7 +1061,31 @@
       let el = rows.get(key);
       if (!el) {
         el = $('atpl').content.firstElementChild.cloneNode(true);
-        el.querySelector('.qicon').textContent = a.name[0].toUpperCase();
+        const icon = el.querySelector('.qicon');
+        icon.textContent = a.name[0].toUpperCase();
+        if (!windows) api().app_icon(a.path).then(hex => {  // 48 x 48 pixels; none: the letter stays
+          if (!hex) return;
+          const c = Object.assign(document.createElement('canvas'), { width: 48, height: 48 });
+          c.getContext('2d').putImageData(new ImageData(Uint8ClampedArray.from(hex.match(/../g), x => parseInt(x, 16)), 48, 48), 0, 0);
+          icon.replaceChildren(c); icon.classList.add('pic');
+        });
+        const more = el.querySelector('.more'), box = el.querySelector('.procs');
+        el.procs = new Map();
+        more.onclick = () => { box.hidden = !box.hidden; more.setAttribute('aria-expanded', !box.hidden); if (!box.hidden) loadProcs(el, key, a); };
+        if (a.locked) el.querySelector('.pfoot').remove();
+        else {
+          const [all, endSome] = [el.querySelector('.pfoot input'), el.querySelector('.pfoot button')];
+          all.onchange = () => { for (const p of el.procs.values()) p.querySelector('input').checked = all.checked; pickedProcs(el); };
+          box.addEventListener('change', () => pickedProcs(el));
+          endSome.onclick = async () => {
+            const pids = pickedProcs(el);
+            if (!await ask(`End ${plural(pids.length, 'part')} of ${a.name}?`, 'They close at once, and work you have not saved in them is lost. If one is the main process, the whole app closes.', 'End')) return;
+            endSome.disabled = true;
+            const left = await api().end_processes(a.path, pids);
+            toast(left ? 'Some still run' : 'Ended', left ? `${left} of ${pids.length} could not be ended. They may run with administrator rights.` : `${pids.length} of ${a.name}. Some programs start such parts again when they need them.`, [], 'info');
+            loadApps();
+          };
+        }
         el.querySelector('b').textContent = a.name;
         el.title = windows ? 'The parts of Windows itself. Spinykit does not end them.' : a.path;
         const [where, look, end] = el.querySelectorAll('.row button');
@@ -1068,13 +1104,43 @@
         };
         rows.set(key, el);
       }
-      el.querySelector('.meta').textContent = a.processes === 1 ? '1 process' : `${a.processes} processes`;
+      if (!el.querySelector('.procs').hidden) loadProcs(el, key, a);
+      el.querySelector('.more').textContent = a.processes === 1 ? '1 process' : `${a.processes} processes`;
       el.querySelector('.ram').textContent = gb(a.mb);
       el.querySelector('.bar i').style.transform = `scaleX(${a.mb / most})`;
       el.querySelector('.cpu b').textContent = `${a.cpu < 10 ? a.cpu.toFixed(1) : Math.round(a.cpu)}%`;
       el.hidden = !!find && !`${a.name} ${a.path}`.toLowerCase().includes(find);
       if (!still || !el.isConnected) list.append(el);
     }
+  }
+
+  // the ticked processes of an app; also brings its button and "Select all" up to date
+  function pickedProcs(el) {
+    const boxes = [...el.procs.values()].map(p => p.querySelector('input')), on = boxes.filter(b => b.checked);
+    const [all, end] = [el.querySelector('.pfoot input'), el.querySelector('.pfoot button')];
+    all.checked = boxes.length > 0 && on.length === boxes.length;
+    end.disabled = !on.length; end.textContent = on.length ? `End selected (${on.length})` : 'End selected';
+    return on.map(b => +b.value);
+  }
+  async function loadProcs(el, key, a) {
+    const list = el.querySelector('.plist'), items = await api().processes(key);
+    items.sort((x, y) => y[sortBy] - x[sortBy] || y.mb - x.mb || x.pid - y.pid);
+    const alive = new Set(items.map(p => p.pid)), still = list.matches(':hover') || list.contains(document.activeElement);
+    for (const [pid, r] of el.procs) if (!alive.has(pid)) { r.remove(); el.procs.delete(pid); }
+    for (const p of items) {
+      let r = el.procs.get(p.pid);
+      if (!r) {
+        r = document.createElement(a.locked ? 'div' : 'label');
+        r.className = 'proc';
+        r.innerHTML = (a.locked ? '<i></i>' : '<input type="checkbox" class="check">') + '<span></span><span></span><span></span><span></span>';
+        if (!a.locked) r.querySelector('input').value = p.pid;
+        el.procs.set(p.pid, r);
+      }
+      const s = r.querySelectorAll('span');
+      s[0].textContent = s[0].title = p.what; s[1].textContent = p.pid; s[2].textContent = gb(p.mb); s[3].textContent = `${p.cpu.toFixed(1)}%`;
+      if (!still || !r.isConnected) list.append(r);
+    }
+    if (!a.locked) pickedProcs(el);
   }
 
   const renderExcludes = async () => folders($('exList'), await api().excludes(), async dir => excluded(await api().exclude_remove(dir)));
@@ -1296,7 +1362,9 @@
       showLimits();
     };
     for (const a of document.querySelectorAll('[data-url]')) a.onclick = () => api().open_url(a.dataset.url);
-    $('appFind').oninput = loadApps;
+    $('appFind').oninput = $('appsAgain').onclick = loadApps;
+    $('live').checked = live; $('appsAgain').hidden = live;
+    $('live').onchange = e => { live = e.target.checked; localStorage.setItem('live', live ? 'on' : 'off'); $('appsAgain').hidden = live; loadApps(); };
     for (const b of document.querySelectorAll('[data-sort]')) b.onclick = () => { sortBy = b.dataset.sort; for (const x of document.querySelectorAll('[data-sort]')) x.setAttribute('aria-pressed', x === b); loadApps(); };
     $('memGo').onclick = async () => {
       $('memGo').disabled = true;
