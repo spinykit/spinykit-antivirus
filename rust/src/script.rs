@@ -72,6 +72,7 @@ const RULES: &[(&str, bool, &[&str])] = &[
     ("Hides Invoke-Expression behind a wildcard", false, &["gcm i*"]),
     ("Hides Invoke-Expression behind a wildcard", false, &["get-command i*"]),
     ("Loads a hidden program into memory", false, &["assembly]::'load'"]),
+    ("Loads a downloaded program into memory", false, &["downloaddata", "::load("]),
     // the class name in front of FromBase64String is itself decoded at run time
     ("Hides the names of what it calls", false, &["-as [type])::frombase64string"]),
     ("Runs code it decodes at run time", false, &["frombase64string", "-bxor"]),
@@ -294,6 +295,29 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         generated |= (t.contains("while(!![])") && t.contains("parseint(")) 
             || (["activexobject(", "createobject(\"", "createobject('"].iter().any(|k| t.contains(k)) && t.lines().any(|l| l.len() > 100_000));
     }
+    if web_type {
+        // String['\x66ro...'] again and again: even the plainest names are hidden, WScript's too
+        generated |= t.matches("string['\\x").count() + t.matches("string[\"\\x").count() >= 30;
+        // a program written as one endless list of numbers, or as characters no editor can show, and the code to unpack it
+        let share = |f: fn(&u8) -> bool| data.iter().filter(|b| f(b)).count() * 10 / data.len().max(1);
+        runs_decoded |= data.len() > 100_000 && !t.contains("document") && !t.contains("module.exports") && t.contains("fromcharcode")
+            && share(|b| b.is_ascii_digit() || b", \r\n".contains(b)) >= 9;
+        runs_decoded |= data.len() > 50_000 && host && t.contains("activexobject") && share(|b| *b >= 128) >= 4;
+        // asks Windows what PC this is (a test machine?) and only then evaluates its real code
+        runs_decoded |= ["activexobject", "winmgmts", "win32_processor", "eval"].iter().all(|k| t.contains(k));
+        // a small Node.js file that is mostly one packed line, which it unpacks and starts
+        runs_decoded |= data.len() < 65_536 && ["child_process", "base64"].iter().all(|k| t.contains(k)) && ["gunzip", "inflate", "unzip"].iter().any(|k| t.contains(k))
+            && t.lines().any(|l| l.len() >= 4000 && l.len() * 10 >= t.len() * 4);
+        generated |= ["child_process", "process.env"].iter().all(|k| t.contains(k)) && t.matches("_0x").count() >= 2000;
+        if host && t.contains("win32_processstartup") {
+            out.push("Suspicious script: Starts a program with a hidden window".to_string());
+        }
+        // a Node.js dropper: fetches a file, saves it and sets up a task that starts it
+        if data.len() < 200_000 && ["require(", "child_process", "writefile", "schtasks", "/create"].iter().all(|k| t.contains(k))
+            && ["curl", "https.get", "http.get", "fetch("].iter().any(|k| t.contains(k)) {
+            out.push("Suspicious script: Downloads a file and sets up a task (Node.js)".to_string());
+        }
+    }
     if web_type || ext == ".hta" {
         // ActiveXObject(names[0]): the object's name comes from a decoded list
         runs_decoded |= t.match_indices("activexobject(").any(|(i, k)| {
@@ -329,6 +353,10 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         out.push("Suspicious script: Runs something and closes its window".to_string());
     }
     if ext == ".ps1" {
+        // a bare network connection whose bytes become a program or a command
+        if t.len() < 20_000 && ["tcpclient", "getstream", ".exe"].iter().all(|k| t.contains(k)) && ["memorystream", "getbytes"].iter().any(|k| t.contains(k)) {
+            out.push("Suspicious script: Takes commands from another computer".to_string());
+        }
         // most of the script is encoded text, the rest decodes and runs it (a signature at the end is base64 too)
         let code = raw.split("# SIG # Begin").next().unwrap_or("");
         let blob: usize = code.split(|c: char| !(c.is_ascii_alphanumeric() || "+/=".contains(c))).map(str::len).filter(|&n| n >= 60).sum();
@@ -350,7 +378,7 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
     let fetches = ["curl", "wget", "iwr ", "irm ", "invoke-webrequest", "invoke-restmethod", "webclient", "xmlhttp", "winhttp",
         "bitsadmin", "-urlcache", "start-bitstransfer", "mshta", "msiexec", "webrequest", "httpclient", "net.sockets"];
     // .pyc: Python's own network tests are full of such addresses
-    if (host || !web_type) && ext != ".pyc" && bare_ip(&t) && fetches.iter().any(|k| t.contains(k)) {
+    if (host || !web_type) && !matches!(ext, ".py" | ".pyc") && bare_ip(&t) && fetches.iter().any(|k| t.contains(k)) {
         out.push("Suspicious script: Connects to a server that has only a number, no name".to_string());
     }
     // the classic downloader, however far apart its lines are

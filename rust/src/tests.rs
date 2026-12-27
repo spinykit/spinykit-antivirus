@@ -2312,16 +2312,41 @@ fn script_tricks_on_dirs() {
     for dir in std::env::var("SPINY_SCAN").expect("SPINY_SCAN").split(';') {
         for e in walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file()) {
             let ext = engine::ext_of(&e.path().to_string_lossy());
-            if ![".ps1", ".hta", ".js", ".vbs", ".bat", ".cmd", ".wsf", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"].contains(&ext.as_str()) { continue }
+            if ![".ps1", ".hta", ".js", ".vbs", ".bat", ".cmd", ".wsf", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx", ".py"].contains(&ext.as_str()) { continue }
             let Ok(data) = std::fs::read(e.path()) else { continue };
             n += 1;
-            let own = if (ext.contains("js") || ext.contains("ts")) && data.len() < 200_000 { crate::script::injected(&data) } else { vec![] };
+            let own = if ext == ".py" && data.len() <= 4 << 20 { crate::script::check(&data) } else if (ext.contains("js") || ext.contains("ts")) && data.len() < 200_000 { crate::script::injected(&data) } else { vec![] };
             for h in crate::script::tricks(&data, &ext).into_iter().chain(own) {
                 println!("HIT {h} {}", e.path().display());
             }
         }
     }
     println!("scripts checked: {n}");
+}
+
+#[test]
+fn hidden_and_node_scripts_are_flagged() {
+    let hit = |s: &[u8], ext: &str, what: &str| crate::script::tricks(s, ext).iter().any(|h| h.contains(what));
+    let (runs, made) = ("decodes at run time", "Machine-obfuscated");
+    let names = |n: usize| "var a = String['\\x66\\x72'](1);\n".repeat(n);
+    assert!(hit(names(30).as_bytes(), ".js", made) && !hit(names(5).as_bytes(), ".js", made));
+    let numbers = format!("var p=[{}];x=String.fromCharCode(p[0])", "77,90,144,".repeat(12_000));
+    assert!(hit(numbers.as_bytes(), ".js", runs));
+    assert!(!hit(format!("{numbers};module.exports=p").as_bytes(), ".js", runs)); // a table in a library
+    let mut unreadable = b"var o = new ActiveXObject('Scripting.FileSystemObject'), p = '".to_vec();
+    unreadable.extend([0xc3u8, 0xa9, b'k'].repeat(20_000));
+    assert!(hit(&unreadable, ".js", runs));
+    let node = "require('child_process'); https.get(u); fs.writeFileSync(p, d); 'schtasks /create /tn x'";
+    assert!(hit(node.as_bytes(), ".js", "sets up a task") && !hit(node.replace("schtasks", "tasks").as_bytes(), ".js", "sets up a task"));
+    assert!(hit(b"new ActiveXObject('x'); GetObject('winmgmts:').ExecQuery('Win32_Processor'); eval(c)", ".js", runs));
+    assert!(hit(b"WScript.Sleep(1); GetObject('winmgmts:Win32_ProcessStartup')", ".js", "hidden window"));
+    let packed = |n: usize| format!("require('child_process').exec(require('zlib').gunzipSync(Buffer.from('{}','base64')))", "Qk1x".repeat(n));
+    assert!(hit(packed(1500).as_bytes(), ".js", runs) && !hit(packed(50).as_bytes(), ".js", runs));
+    let stealer = |n: usize| format!("require('child_process');process.env;{}", "_0x1a2b();".repeat(n));
+    assert!(hit(stealer(2000).as_bytes(), ".js", made) && !hit(stealer(100).as_bytes(), ".js", made));
+    let shell = "$c = New-Object Net.Sockets.TCPClient('h', 1); $s = $c.GetStream(); [Text.Encoding]::ASCII.GetBytes($r); cmd.exe";
+    assert!(hit(shell.as_bytes(), ".ps1", "commands from another") && !hit(shell.replace(".GetStream()", "").as_bytes(), ".ps1", "commands from another"));
+    assert_eq!(crate::script::check(b"$b = $w.DownloadData($u); [Reflection.Assembly]::Load($b)"), ["Suspicious script: Loads a downloaded program into memory"]);
 }
 
 /// Model training input: features of the clean programs under SPINY_SCAN (folders separated by ';').

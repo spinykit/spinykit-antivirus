@@ -973,10 +973,11 @@
   const TOUR = [
     [null, 'Welcome', "Hi, I'm Puff", 'Spinykit helps keep malware off your PC. Your files are checked here on your computer and never uploaded. Let me show you around, it takes 30 seconds.'],
     ['scanView', 'Scan', 'Check your PC any time', 'Quick scan looks where malware usually hides: running programs, startup, Downloads and Desktop. Full scan checks every file. You can also pick a folder.'],
-    ['qView', 'Quarantine', 'Threats are locked away', "Anything dangerous goes here, where it can't run. Restore it if you trust it, or delete it for good."],
-    ['nView', 'Detections', 'What protection caught', 'Real-time protection watches new files and programs. Anything it blocks or finds suspicious shows up here.'],
-    ['iView', 'Notifications', 'Finished scans', 'Every finished scan and USB check leaves a line here.'],
-    ['sView', 'Settings', 'Set it and forget it', 'Real-time protection and daily scans are on by default. When new signatures are ready, Spinykit tells you and you choose when to update.'],
+    ['scanView', 'Signatures', 'You decide when to update', 'Signatures are how Spinykit knows malware. The first ones download by themselves. After that a notice here tells you about new ones, and you press Update now.'],
+    ['qView', 'Quarantine', 'Threats are locked away', "Files you quarantine wait here, where they can't run. Restore one if you trust it, or delete it for good."],
+    ['nView', 'Detections', 'What protection caught', 'Real-time protection watches new files and programs. Anything dangerous or suspicious it finds shows up here.'],
+    ['mView', 'Memory & apps', 'See what slows your PC', 'Watch how much memory each app uses, live. End an app, or click its processes to end only some of them. Free up memory helps before a game.'],
+    ['sView', 'Settings', 'Make it yours', 'Real-time protection and daily scans are on by default. Here you also choose how much of your processor and memory a scan may use.'],
     [null, 'All set', 'Puff is on watch', 'Spinykit keeps running in the tray when you close the window. Run a quick scan now to see it work.'],
   ];
   function tour() {
