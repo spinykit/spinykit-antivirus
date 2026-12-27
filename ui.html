@@ -183,20 +183,17 @@
   .check:checked { border-color: var(--primary); }
   .check:checked::after { transform: scale(1); }
   .check:focus-visible { outline: none; box-shadow: 0 0 0 3px rgb(232 178 104 / .3); }
-  /* quarantine and detections: a card per file; --c is how bad it is */
-  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; align-content: start; grid-auto-rows: max-content; } .cards:has(.empty) { display: flex; }
+  /* quarantine and detections: two plain lines per file; its buttons take the place of the time under the mouse */
   .day { font-size: 13px; font-weight: 600; color: var(--muted-fg); } .day:not(:first-child) { margin-top: 12px; }
-  .fcard { --c: var(--red); display: flex; flex-direction: column; border-radius: 14px; background: var(--card); border: 1px solid var(--border); overflow: hidden; transition: border-color .2s, background .2s, opacity .3s, transform .3s; }
-  .fcard:hover { border-color: color-mix(in oklab, var(--c) 40%, var(--border)); } .fcard.out { opacity: 0; transform: scale(.97); }
-  .fcard:has(:checked) { border-color: var(--primary); background: var(--accent); }
-  .fcard label { flex: 1; display: grid; grid-template-columns: 44px minmax(0, 1fr) 18px; gap: 4px 14px; align-content: start; padding: 16px; cursor: pointer; }
-  .fcard b { font-size: 15px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; } .fcard p { grid-column: 2 / -1; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
-  .fcard .why { color: var(--c); } .fcard .at { color: var(--muted-fg); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .sheet { grid-row: 1 / 4; position: relative; width: 44px; height: 54px; color: var(--c); } .sheet svg { position: absolute; inset: 0; width: 44px; height: 54px; }
-  .sheet span { position: absolute; inset: 22px 0 auto; text-align: center; font: 600 11px/1 var(--mono); }
-  .sheet .badge { inset: auto -6px -4px auto; width: 22px; height: 22px; padding: 4px; border-radius: 50%; color: var(--card); background: var(--c); border: 2px solid var(--card); box-sizing: border-box; }
-  .cfoot { display: flex; align-items: center; gap: 4px; padding: 6px 8px 6px 16px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted-fg); } .cfoot time { margin-right: auto; font-variant-numeric: tabular-nums; }
-  .cfoot button { height: 32px; padding: 0 12px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--foreground); transition: background .2s, color .2s; } .cfoot button:hover { background: var(--muted); } .cfoot button.del { color: var(--red); }
+  .files { gap: 2px; margin: 0 -12px; }
+  .file { flex: none; display: flex; align-items: center; min-height: 60px; border-radius: 10px; transition: background .15s, opacity .3s; }
+  .file:hover, .file:focus-within { background: var(--card); } .file:has(:checked) { background: var(--card2); } .file.out { opacity: 0; }
+  .file label { flex: 1; min-width: 0; display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 14px; align-items: center; padding: 10px 12px; cursor: pointer; }
+  .file b { font-weight: 600; } .file p { grid-column: 2; font-size: 13px; color: var(--muted-fg); } .file b, .file p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .file .why { color: var(--c, inherit); }
+  .end { flex: none; display: grid; align-items: center; justify-items: end; padding-right: 12px; } .end > * { grid-area: 1 / 1; transition: opacity .15s; } .end time { font-size: 13px; color: var(--muted-fg); }
+  .end div { display: flex; gap: 4px; opacity: 0; } .file:is(:hover, :focus-within) .end div { opacity: 1; } .file:is(:hover, :focus-within) .end time { opacity: 0; }
+  .end button { height: 32px; padding: 0 12px; border-radius: 8px; font-size: 13px; font-weight: 600; } .end button:hover { background: var(--muted); } .end button.del:hover { color: var(--red); }
   /* notifications: plain lines under their day */
   .event { display: flex; align-items: baseline; gap: 12px; padding: 8px 4px; } .event::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--mint); } .event span { flex: 1; min-width: 0; overflow-wrap: anywhere; } .event time { color: var(--muted-fg); font-size: 13px; font-variant-numeric: tabular-nums; }
 
@@ -408,7 +405,7 @@
     <button class="btn danger" id="qDsel" hidden>Delete</button>
     <button class="btn ghost" id="qDall">Delete all</button>
   </div>
-  <div class="qlist cards" id="qlist"></div>
+  <div class="qlist files" id="qlist"></div>
 </section>
 
 <section class="view page hidden" id="nView">
@@ -421,7 +418,7 @@
     <button class="btn ghost" id="nIsel" hidden>Ignore</button>
     <button class="btn ghost" id="nClear">Clear</button>
   </div>
-  <div class="qlist cards" id="nlist"></div>
+  <div class="qlist files" id="nlist"></div>
 </section>
 
 <section class="view page hidden" id="mView">
@@ -562,10 +559,9 @@
 <div class="tour" id="tour" hidden><div class="tcard"><img src="assets/mascot.svg" alt=""><small></small><b></b><p></p><div class="row"><div class="dots"></div><button class="btn ghost" id="tSkip">Skip</button><button class="btn" id="tNext">Next</button></div></div></div>
 <dialog class="ask" id="ask"><form method="dialog"><b></b><p></p><div class="row"><button class="btn ghost" value="">Cancel</button><button class="btn danger" value="ok"></button></div></form></dialog>
 <template id="ftpl">
-  <div class="fcard">
-    <label><span class="sheet"><svg viewBox="0 0 44 54" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M7 1h22l14 14v32a6 6 0 0 1-6 6H7a6 6 0 0 1-6-6V7a6 6 0 0 1 6-6z" fill="currentColor" fill-opacity=".08"/><path d="M29 1v10a4 4 0 0 0 4 4h10"/></svg><span></span><svg class="badge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path/></svg></span>
-      <b></b><input type="checkbox" class="check"><p class="why"></p><p class="at"></p></label>
-    <div class="cfoot"><time></time><button class="keep"></button><button class="del"></button></div>
+  <div class="file">
+    <label><input type="checkbox" class="check"><b></b><p><span class="why"></span><span class="at"></span></p></label>
+    <div class="end"><time></time><div><button class="keep"></button><button class="del"></button></div></div>
   </div>
 </template>
 
@@ -1166,18 +1162,16 @@
       : d.toLocaleDateString('en', { month: 'long', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() && { year: 'numeric' }) });
   }
   const clock = time => new Date(time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const LOCK = 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', ALERT = 'M12 4v10M12 20h.01';
 
   // One file of Quarantine or Detections. "a.zip > b.exe" is named after what is inside.
-  function fileCard(id, path, why, time, badge) {
+  function fileRow(id, path, why, time) {
     const el = $('ftpl').content.firstElementChild.cloneNode(true), [file, ...inner] = (path || '').split(' > ');
     const name = [file.split(/[\\/]/).pop(), ...inner].join(' > ') || why, box = el.querySelector('input');
     el.querySelector('b').textContent = name;
-    el.querySelector('.sheet span').textContent = (name.match(/\.([a-z0-9]{1,5})$/i)?.[1] || '?').toUpperCase();
-    el.querySelector('.badge path').setAttribute('d', badge);
     el.querySelector('.why').textContent = path ? why : '';
-    el.querySelector('.at').textContent = file.slice(0, -file.split(/[\\/]/).pop().length - 1 || undefined);
-    el.querySelector('label').title = path || why;
+    const at = path && file.split(/[\\/]/).slice(-2, -1)[0];  // the folder it was in; all of the path on hover
+    el.querySelector('.at').textContent = at ? ` · ${at}` : '';
+    el.querySelector('label').title = path ? `${path}\n${why}` : why;
     el.querySelector('time').textContent = `${dayOf(time)}, ${clock(time)}`;
     box.dataset.id = id;
     box.ariaLabel = `Select ${name}`;
@@ -1193,7 +1187,7 @@
       return selection();
     }
     for (const it of items) {
-      const el = fileCard(it.id, it.path, it.reason, it.time, LOCK);
+      const el = fileRow(it.id, it.path, it.reason, it.time);
       const [keep, del] = [el.querySelector('.keep'), el.querySelector('.del')];
       [keep.textContent, del.textContent] = ['Restore', 'Delete'];
       const gone = async (res, msg) => {
@@ -1283,8 +1277,8 @@
       return selection();
     }
     for (const n of notes) {
-      const el = fileCard(n.id, n.path, n.name, n.time, ALERT), [keep, del] = [el.querySelector('.keep'), el.querySelector('.del')];
-      if (n.kind !== 'threat') el.style.setProperty('--c', 'var(--primary)');
+      const el = fileRow(n.id, n.path, n.name, n.time), [keep, del] = [el.querySelector('.keep'), el.querySelector('.del')];
+      if (n.kind === 'threat') el.style.setProperty('--c', 'var(--red)');
       [keep.textContent, del.textContent] = ['Ignore', 'Quarantine'];
       keep.onclick = () => noteAct([n], 'i');
       if (fileOf(n)) del.onclick = () => noteAct([n], 'q'); else del.remove();
