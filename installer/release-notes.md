@@ -18,6 +18,9 @@
 
 ## New since 0.5.0
 
+**Memory & apps**
+- A page that shows what uses your memory and processor, ends an app with one click and frees up memory
+
 **Detection**
 - ClamAV's 3.2 million signatures now come with the signature updates
 - Finds code that npm worms hide in a project's own files, script-only .msi installers and spying browser extensions
@@ -25,7 +28,7 @@
 - Spots fake Minecraft mods that hide code to steal accounts
 - Better detection of new tricks in scripts (VBScript, JavaScript, batch, PowerShell), Office documents, shortcuts, .NET programs and phishing PDFs
 - Looks inside cabinet files and .msi installers, and restores UPX-packed programs more completely
-- A list of the newest malware hashes, checked for every hour
+- A list of the newest malware hashes, refreshed every hour, in each update you download
 - Fewer false alarms in developer folders and on signed Windows components
 
 **App**

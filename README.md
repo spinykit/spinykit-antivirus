@@ -31,6 +31,7 @@ Spinykit runs next to Microsoft Defender and does not replace it: leave Defender
 - ✅ **Right-click scan** of any file or folder in Explorer
 - ✅ **Quarantine** that locks threats away and can restore them
 - ✅ **New signatures every day**, ready-made and signed: Spinykit tells you, you choose when to download them, and anything not signed by us is refused
+- ✅ **Memory & apps**: see what uses your memory and processor, end an app, free up memory
 - ✅ **Lives in the tray** with Windows notifications when a scan or update ends
 
 ## Signatures

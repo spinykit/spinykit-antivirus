@@ -279,6 +279,144 @@ pub fn kill(pid: u32) -> bool {
     unsafe { TerminateProcess(h.0, 1) != 0 && WaitForSingleObject(h.0, 2000) == 0 }
 }
 
+/// A running program with all its processes, for the "Memory & apps" page.
+pub struct Running {
+    pub path: PathBuf,
+    pub name: String,
+    pub processes: usize,
+    pub mb: u64,
+    pub cpu: f64, // percent of the whole processor since the last call
+    pub locked: bool, // Windows itself, us, or the browser part that draws our window: not to be ended from here
+}
+
+fn part_of_windows(exe: &Path) -> bool {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase() + r"\";
+    exe.to_string_lossy().to_lowercase().starts_with(&root)
+}
+
+fn locked(exe: &Path) -> bool {
+    part_of_windows(exe) || exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("msedgewebview2.exe"))
+        || std::env::current_exe().is_ok_and(|me| me == exe)
+}
+
+/// Every running program this user may ask about, the ones that belong to Windows as one entry.
+pub fn apps() -> Vec<Running> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static LAST: Mutex<Option<(Instant, HashMap<u32, u64>)>> = Mutex::new(None);
+    static NAMES: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+    let mut last = LAST.lock().unwrap();
+    let (mut times, mut out) = (HashMap::new(), BTreeMap::<PathBuf, Running>::new());
+    // 100 ns units one processor thread had since the last call, times the threads there are
+    let span = last.as_ref().map_or(f64::INFINITY, |(t, _)| t.elapsed().as_nanos() as f64 / 100.0 * crate::engine::cpu_threads() as f64);
+    for (path, pids) in running_programs() {
+        let windows = part_of_windows(&path);
+        let key = if windows { PathBuf::from("Windows") } else { path.clone() };
+        let app = out.entry(key).or_insert_with(|| Running {
+            name: if windows { "Windows".into() } else if std::env::current_exe().is_ok_and(|me| me == path) { "Spinykit".into() } else { NAMES.lock().unwrap().entry(path.clone()).or_insert_with(|| description(&path)).clone() },
+            locked: locked(&path), path, processes: 0, mb: 0, cpu: 0.0,
+        });
+        for pid in pids {
+            let Some((bytes, time)) = use_of(pid) else { continue };
+            app.processes += 1;
+            app.mb += bytes >> 10; // KB while adding up
+            // a process that is new, or has the number of one that ended, counts from its next time on
+            let before = last.as_ref().and_then(|(_, t)| t.get(&pid)).copied().unwrap_or(time);
+            app.cpu += time.saturating_sub(before) as f64 / span * 100.0;
+            times.insert(pid, time);
+        }
+    }
+    *last = Some((Instant::now(), times));
+    out.into_values().filter(|a| a.processes > 0).map(|a| Running { mb: a.mb >> 10, ..a }).collect()
+}
+
+/// (memory only this process uses in bytes, processor time in 100 ns) of a process.
+fn use_of(pid: u32) -> Option<(u64, u64)> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    unsafe {
+        let mut m: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+        let p = &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS;
+        let mut bytes = 0;
+        if K32GetProcessMemoryInfo(h.0, p, size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32) != 0 {
+            bytes = m.PrivateWorkingSetSize as u64;
+        } else if K32GetProcessMemoryInfo(h.0, p, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) != 0 {
+            bytes = m.WorkingSetSize as u64; // older Windows 10: with what it shares
+        }
+        let (mut a, mut b, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        if GetProcessTimes(h.0, &mut a, &mut b, &mut kernel, &mut user) == 0 { return None }
+        let n = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+        Some((bytes, n(kernel) + n(user)))
+    }
+}
+
+/// The name a program gives itself ("Google Chrome"), else its file name.
+fn description(exe: &Path) -> String {
+    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    let file = exe.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let w = wide(exe);
+    let mut buf = vec![0u8; unsafe { GetFileVersionInfoSizeW(w.as_ptr(), std::ptr::null_mut()) } as usize];
+    if buf.is_empty() || unsafe { GetFileVersionInfoW(w.as_ptr(), 0, buf.len() as u32, buf.as_mut_ptr().cast()) } == 0 { return file }
+    let ask = |what: &str| {
+        let (mut p, mut n) = (std::ptr::null_mut::<c_void>(), 0u32);
+        (unsafe { VerQueryValueW(buf.as_ptr().cast(), wide(what).as_ptr(), &mut p, &mut n) } != 0 && !p.is_null() && n > 0).then_some((p as *const u16, n as usize))
+    };
+    let Some((p, _)) = ask(r"\VarFileInfo\Translation").filter(|(_, bytes)| *bytes >= 4) else { return file };
+    let (lang, page) = unsafe { (p.read_unaligned(), p.add(1).read_unaligned()) }; // points inside `buf`
+    let Some((p, n)) = ask(&format!(r"\StringFileInfo\{lang:04x}{page:04x}\FileDescription")) else { return file };
+    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+    let text = text.split('\0').next().unwrap_or_default().trim(); // some give a length that runs into the next field
+    if text.is_empty() { file } else { text.chars().take(80).collect() }
+}
+
+/// Asks every program except the one in front to give back memory it isn't using right now. Returns the MB that got free.
+/// It comes back as programs need it, so this helps once, before something big, not as a habit.
+pub fn free_memory() -> u64 {
+    use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut front = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut front) };
+    let before = free_ram_mb();
+    for pid in pids().into_iter().filter(|p| *p != front) {
+        if let Some(h) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA) { unsafe { K32EmptyWorkingSet(h.0) }; }
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1)); // Windows counts it as free a moment later
+    free_ram_mb().saturating_sub(before)
+}
+
+/// Ends every process of a program. False: it is a locked one, or something of it still runs.
+pub fn end_app(exe: &Path) -> bool {
+    if locked(exe) { return false }
+    // again if it starts a new one meanwhile, as browsers do
+    (0..3).any(|_| match running_programs().get(exe) {
+        None => true,
+        Some(pids) => { for pid in pids { kill(*pid); } !running_programs().contains_key(exe) }
+    })
+}
+
+#[test]
+fn programs_are_listed_and_ended_but_not_windows_or_us() {
+    let dir = std::env::temp_dir().join(format!("spiny-end-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ping = PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\ping.exe");
+    let exe = dir.join("spinyping.exe");
+    std::fs::copy(&ping, &exe).unwrap();
+    let start = |exe: &Path| std::process::Command::new(exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let (mut a, mut b, mut windows) = (start(&exe), start(&exe), start(&ping));
+    let list = apps();
+    let app = list.iter().find(|a| a.path == exe).unwrap();
+    assert!(app.processes == 2 && !app.locked && !app.name.is_empty());
+    assert!(list.iter().filter(|a| a.name == "Windows").count() == 1 && list.iter().any(|a| a.mb > 0));
+    assert!(list.iter().all(|a| !a.name.contains('\0')));
+    assert!(end_app(&exe) && a.try_wait().unwrap().is_some() && b.try_wait().unwrap().is_some());
+    assert!(!end_app(&ping) && windows.try_wait().unwrap().is_none());
+    assert!(!end_app(&std::env::current_exe().unwrap()));
+    windows.kill().unwrap();
+    let _ = (windows.wait(), std::fs::remove_dir_all(&dir));
+}
+
 /// Sends the path of every file created, written, renamed or deleted under `root` (Windows change notifications,
 /// no polling) from a thread of its own, until the folder goes away or `tx` is dropped.
 /// Folder watchers that can be started again: `revive` restarts each one whose thread ended while its folder

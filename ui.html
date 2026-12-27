@@ -150,6 +150,20 @@
   .qitem button { font-size: 11.5px; padding: 5px 11px; border-radius: 8px; }
   .empty { margin: auto; text-align: center; color: var(--muted-fg); }
   .empty img { width: 130px; opacity: .9; animation: float 6s ease-in-out infinite; }
+  /* memory and apps */
+  .mem .big { display: flex; align-items: baseline; gap: 10px; font: 600 36px/1 var(--display); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  .mem .big small { font: 500 12px var(--mono); letter-spacing: 0; color: var(--muted-fg); }
+  .bar { height: 4px; border-radius: 99px; background: var(--muted); overflow: hidden; } .bar i { display: block; height: 100%; border-radius: 99px; background: var(--primary); transform-origin: left; transition: transform .4s var(--spring); }
+  .mem > .bar { height: 8px; margin: 14px 0; } .memRow { display: flex; align-items: center; justify-content: space-between; gap: 20px; } .memRow small { color: var(--muted-fg); font-size: 13px; line-height: 1.45; max-width: 560px; }
+  .memRow .btn { flex: none; }
+  #appFind { height: 34px; width: 240px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--card); color: var(--foreground); font: 13px var(--body); outline: none; }
+  #appFind:focus { border-color: rgb(232 178 104 / .6); box-shadow: 0 0 0 3px rgb(232 178 104 / .15); }
+  .sorts { display: flex; margin-left: auto; padding: 3px; gap: 2px; border-radius: 10px; background: var(--card); border: 1px solid var(--border); }
+  .sorts button { height: 26px; padding: 0 12px; border-radius: 7px; font-size: 12.5px; font-weight: 600; color: var(--muted-fg); } .sorts [aria-pressed=true] { background: var(--accent); color: var(--primary); }
+  .app { grid-template-columns: 40px minmax(0, 1fr) 96px 72px 164px; } .app:hover { border-color: rgb(232 178 104 / .3); }
+  .app .qicon { color: var(--primary); background: var(--accent); border-color: transparent; font: 600 16px var(--display); }
+  .use { text-align: right; } .use b { font-variant-numeric: tabular-nums; font-size: 13.5px; } .use .bar { margin-top: 6px; } .use small { color: var(--muted-fg); font-size: 11.5px; }
+  .app .row { justify-content: flex-end; }
   .nbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .nbar .btn { height: 34px; font-size: 13px; border-radius: 9px; }
   .nbar label { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-right: 8px; cursor: pointer; }
@@ -315,6 +329,7 @@
     <button type="button" data-view="qView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Quarantine <small id="qCount">0</small></button>
     <button type="button" data-view="nView" title="Threats and suspicious files found by real-time protection, USB checks and scheduled scans"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>Detections <small id="nCount">0</small></button>
     <button type="button" data-view="iView" title="Finished scans and other news"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg>Notifications <small id="iCount">0</small></button>
+    <button type="button" data-view="mView" title="What uses your memory and processor"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Memory &amp; apps</button>
     <button type="button" data-view="sView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Settings</button>
     <button type="button" data-view="aView"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>About</button>
   </nav>
@@ -388,6 +403,21 @@
     <button class="btn ghost" id="nClear">Clear</button>
   </div>
   <div class="qlist" id="nlist"></div>
+</section>
+
+<section class="view page hidden" id="mView">
+  <div><p class="eyebrow" style="color:var(--primary)">Memory &amp; apps</p><h1>What your PC is <em>busy with</em></h1></div>
+  <div class="box mem">
+    <div class="big"><span id="memUsed">–</span><small id="memOf"></small></div>
+    <div class="bar" id="memBar"><i></i></div>
+    <div class="memRow"><small id="memText">Programs give back memory they aren't using. It fills up again as they need it, so do this before a game or another big program.</small>
+      <button class="btn primary" id="memGo">Free up memory</button></div>
+  </div>
+  <div class="nbar">
+    <input type="search" id="appFind" placeholder="Find an app" aria-label="Find an app" spellcheck="false" autocomplete="off">
+    <span class="sorts" role="group" aria-label="Sort by"><button type="button" data-sort="mb" aria-pressed="true">Memory</button><button type="button" data-sort="cpu" aria-pressed="false">Processor</button></span>
+  </div>
+  <div class="qlist" id="apps"></div>
 </section>
 
 <section class="view page hidden" id="iView">
@@ -516,6 +546,16 @@
     <div class="qicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
     <div><b></b><div class="meta"><span class="r"></span> · <span class="p"></span></div></div>
     <div class="row"><button class="res">Restore</button><button class="del">Delete</button></div>
+  </div>
+</template>
+
+<template id="atpl">
+  <div class="qitem app">
+    <div class="qicon" aria-hidden="true"></div>
+    <div><b></b><div class="meta"></div></div>
+    <div class="use"><b class="ram"></b><div class="bar"><i></i></div></div>
+    <div class="use cpu"><b></b><small>processor</small></div>
+    <div class="row"><button class="where">Show</button><button class="look">Scan</button><button class="del">End</button></div>
   </div>
 </template>
 
@@ -982,7 +1022,59 @@
     requestAnimationFrame(() => requestAnimationFrame(() => v.classList.remove('enter')));
     if (id === 'qView') renderQuarantine(await api().quarantine_list());
     if (id === 'nView' || id === 'iView') loadNotes();
+    if (id === 'mView') loadApps();
     if (id === 'sView') { renderExcludes(); renderWatched(); fillLimits(); }  // unsaved limits are dropped
+  }
+
+  // memory and apps: read every 2 seconds, only while the page is on screen
+  let sortBy = 'mb', appsTimer;
+  const gb = mb => mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`, rows = new Map();
+  async function loadApps() {
+    clearTimeout(appsTimer);
+    if ($('mView').classList.contains('hidden')) return;
+    if (!document.hidden) renderApps(await api().apps());
+    clearTimeout(appsTimer);
+    appsTimer = setTimeout(loadApps, 2000);
+  }
+  function renderApps({ total, free, apps }) {
+    const used = total - free, list = $('apps'), find = $('appFind').value.trim().toLowerCase();
+    $('memUsed').textContent = gb(used); $('memOf').textContent = `of ${Math.round(total / 1024)} GB in use, ${gb(free)} free`;
+    $('memBar').firstChild.style.transform = `scaleX(${used / total})`;
+    apps.sort((a, b) => b[sortBy] - a[sortBy] || b.mb - a.mb);
+    const most = Math.max(1, ...apps.map(a => a.mb)), keys = new Set(apps.map(a => a.name === 'Windows' && a.locked ? 'Windows' : a.path));
+    for (const [k, el] of rows) if (!keys.has(k)) { el.remove(); rows.delete(k); }
+    const still = list.matches(':hover') || list.contains(document.activeElement);  // rows don't move away under the mouse
+    for (const a of apps) {
+      const windows = a.name === 'Windows' && a.locked, key = windows ? 'Windows' : a.path;
+      let el = rows.get(key);
+      if (!el) {
+        el = $('atpl').content.firstElementChild.cloneNode(true);
+        el.querySelector('.qicon').textContent = a.name[0].toUpperCase();
+        el.querySelector('b').textContent = a.name;
+        el.title = windows ? 'The parts of Windows itself. Spinykit does not end them.' : a.path;
+        const [where, look, end] = el.querySelectorAll('.row button');
+        if (windows) { where.remove(); look.remove(); }
+        if (a.locked) end.remove();
+        where.onclick = () => api().reveal(a.path);
+        look.onclick = () => scanPath(a.path);
+        for (const [b, what] of [[where, 'in Explorer'], [look, ''], [end, '']]) b.ariaLabel = `${b.textContent} ${a.name} ${what}`.trim();
+        end.onclick = async () => {
+          if (!await ask(`End ${a.name}?`, 'It closes at once, and work you have not saved in it is lost.', 'End')) return;
+          end.disabled = true;
+          const gone = await api().end_app(a.path);
+          toast(gone ? 'App ended' : 'Still running', gone ? `${a.name} is closed. You can start it again any time.` : `${a.name} could not be ended. It runs with administrator rights, or something starts it again right away.`, [], 'info');
+          end.disabled = false;
+          loadApps();
+        };
+        rows.set(key, el);
+      }
+      el.querySelector('.meta').textContent = a.processes === 1 ? '1 process' : `${a.processes} processes`;
+      el.querySelector('.ram').textContent = gb(a.mb);
+      el.querySelector('.bar i').style.transform = `scaleX(${a.mb / most})`;
+      el.querySelector('.cpu b').textContent = `${a.cpu < 10 ? a.cpu.toFixed(1) : Math.round(a.cpu)}%`;
+      el.hidden = !!find && !`${a.name} ${a.path}`.toLowerCase().includes(find);
+      if (!still || !el.isConnected) list.append(el);
+    }
   }
 
   const renderExcludes = async () => folders($('exList'), await api().excludes(), async dir => excluded(await api().exclude_remove(dir)));
@@ -1204,6 +1296,15 @@
       showLimits();
     };
     for (const a of document.querySelectorAll('[data-url]')) a.onclick = () => api().open_url(a.dataset.url);
+    $('appFind').oninput = loadApps;
+    for (const b of document.querySelectorAll('[data-sort]')) b.onclick = () => { sortBy = b.dataset.sort; for (const x of document.querySelectorAll('[data-sort]')) x.setAttribute('aria-pressed', x === b); loadApps(); };
+    $('memGo').onclick = async () => {
+      $('memGo').disabled = true;
+      const mb = await api().free_memory();
+      $('memText').textContent = mb > 50 ? `${gb(mb)} is free now. Programs take back what they need, so the first moments in them can be a little slower.` : 'There was hardly anything to free up: your programs are using what they hold.';
+      $('memGo').disabled = false;
+      loadApps();
+    };
     $('tourAgain').onclick = tour;
     $('exAdd').onclick = async () => excluded(await api().exclude_add());
     for (const a of document.querySelectorAll('nav [data-view]')) a.onclick = () => show(a.dataset.view);

@@ -341,6 +341,13 @@ impl App {
                 let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", arg(0))).spawn();
                 Value::Null
             }
+            "apps" => {
+                let (total, free) = sys::ram_mb();
+                json!({"total": total, "free": free, "apps": sys::apps().iter().map(|a| json!({"path": a.path, "name": a.name, "processes": a.processes,
+                    "mb": a.mb, "cpu": a.cpu, "locked": a.locked})).collect::<Vec<_>>()})
+            }
+            "free_memory" => json!(sys::free_memory()),
+            "end_app" => json!(sys::end_app(std::path::Path::new(&arg(0)))),
             "forget" => {
                 store::forget(&arg(0), &Self::qdir());
                 json!({"ok": true})
