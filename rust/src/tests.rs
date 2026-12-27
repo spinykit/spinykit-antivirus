@@ -687,16 +687,19 @@ fn real_signatures_and_ram() {
     let target = std::env::var("SPINY_SCAN").unwrap_or_else(|_| r"C:\Program Files".into());
     let cache_dir = tmp();
     let cache = Cache::open(&cache_dir.join("c.redb")).unwrap();
-    let (stop, mut n, mut peak, mut found) = (AtomicBool::new(false), 0u64, 0u64, 0);
-    let t0 = std::time::Instant::now();
-    engine::scan(engine::walk(vec![target.into()]), &s, Some(&cache), &HashSet::new(), &stop,
-        |_, _| { n += 1; if n % 1000 == 0 { peak = peak.max(ram_mb()); } }, |f| { found += 1; println!("  {} {} {}", f.kind, f.name, f.path); });
-    println!("scan {n} files in {:?}, findings={found}, peak ram {peak} MB, end {} MB", t0.elapsed(), ram_mb());
-    // SPINY_PROFILE=1: where the time went, summed over all scan threads
-    let mut p = engine::PROFILE.lock().unwrap().clone();
-    p.sort_by_key(|e| std::cmp::Reverse(e.1));
-    for (stage, ns, calls) in p {
-        println!("  {stage:<24} {:>9.1} s  {calls:>8} calls", ns as f64 / 1e9);
+    let no_cache = std::env::var("SPINY_NOCACHE").is_ok(); // every file is read, as before a cache exists
+    for pass in ["first", "repeat"].into_iter().take(if no_cache { 1 } else { 2 }) {
+        let (stop, mut n, mut peak, mut found) = (AtomicBool::new(false), 0u64, 0u64, 0);
+        let t0 = std::time::Instant::now();
+        engine::scan(engine::walk(vec![target.clone().into()]), &s, Some(&cache).filter(|_| !no_cache), &HashSet::new(), &stop,
+            |_, _| { n += 1; if n % 1000 == 0 { peak = peak.max(ram_mb()); } }, |f| { found += 1; println!("  {} {} {}", f.kind, f.name, f.path); });
+        println!("{pass} scan {n} files in {:?}, findings={found}, peak ram {peak} MB, end {} MB", t0.elapsed(), ram_mb());
+        // SPINY_PROFILE=1: where the time went, summed over all scan threads
+        let mut p = std::mem::take(&mut *engine::PROFILE.lock().unwrap());
+        p.sort_by_key(|e| std::cmp::Reverse(e.1));
+        for (stage, ns, calls) in p {
+            println!("  {stage:<24} {:>9.1} s  {calls:>8} calls", ns as f64 / 1e9);
+        }
     }
 }
 
@@ -2519,4 +2522,35 @@ fn small_files_cannot_fill_memory() {
     s[0x4000..0xc000].copy_from_slice(&le(0x4000).repeat(8192));
     pe.extend(s);
     assert_eq!(engine::pe_imports(&pe, &engine::pe_sections(&pe)).len(), 65_536);
+}
+
+/// A second name of a file takes the first one's result; a changed file is read again.
+#[test]
+fn hard_links_are_checked_once() {
+    let dir = tmp();
+    let cache = Cache::open(&dir.join("c.redb")).unwrap();
+    let (a, b) = (dir.join("a.ps1"), dir.join("b.ps1"));
+    std::fs::write(&a, "vssadmin.exe Delete Shadows /All /Quiet").unwrap();
+    std::fs::hard_link(&a, &b).unwrap();
+    assert!(crate::sys::shared_file(&a).is_some() && crate::sys::shared_file(&a) == crate::sys::shared_file(&b));
+    // the first name's stored result is marked, so its reuse shows
+    let scan = |files: Vec<PathBuf>| {
+        let mut found = vec![];
+        engine::scan(files.into_iter(), &sigs(None), Some(&cache), &HashSet::new(), &AtomicBool::new(false), |_, _| {}, |f| found.push((f.name, f.path)));
+        found
+    };
+    let (ka, kb) = (a.to_string_lossy().to_string(), b.to_string_lossy().to_string());
+    let hit = "Script: Deletes shadow copies (ransomware)".to_string();
+    assert_eq!(scan(vec![a.clone()]), [(hit.clone(), ka.clone())]);
+    assert_eq!(scan(vec![b.clone()]), [(hit.clone(), kb.clone())]);
+    // 600 other files push the first name's result into the cache before the second name comes
+    let fill: Vec<PathBuf> = (0..600).map(|i| { let p = dir.join(format!("{i}.txt")); std::fs::write(&p, "x").unwrap(); p }).collect();
+    let (c, d) = (dir.join("c.ps1"), dir.join("d.ps1"));
+    std::fs::write(&c, "vssadmin.exe  Delete Shadows /All /Quiet").unwrap();
+    std::fs::hard_link(&c, &d).unwrap();
+    let mut found = scan([c.clone()].into_iter().chain(fill).chain([d.clone()]).collect());
+    found.sort();
+    assert_eq!(found, [(hit.clone(), c.to_string_lossy().to_string()), (hit, d.to_string_lossy().to_string())]);
+    std::fs::write(&b, "Write-Host hello, nothing bad here").unwrap();
+    assert!(scan(vec![a, b]).is_empty());
 }

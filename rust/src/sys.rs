@@ -779,6 +779,15 @@ pub fn new_drives(mask: &mut u32) -> Vec<PathBuf> {
         .collect()
 }
 
+/// (drive, file number) of a file that has more than one name (hard links). Asks without opening its content.
+pub fn shared_file(path: &Path) -> Option<(u32, u64)> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    let f = std::fs::OpenOptions::new().access_mode(0).open(path).ok()?;
+    let mut i = windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION::default();
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle(f.as_raw_handle(), &mut i) } != 0;
+    (ok && i.nNumberOfLinks > 1).then_some((i.dwVolumeSerialNumber, (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64))
+}
+
 /// True for files on drives that can disappear mid-read: removable, network (also UNC paths) and optical.
 pub fn can_vanish(path: &Path) -> bool {
     let s = path.to_string_lossy();

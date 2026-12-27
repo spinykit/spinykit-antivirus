@@ -1442,9 +1442,10 @@ use redb::{ReadableDatabase, ReadableTable};
 
 impl Cache {
     pub fn open(path: &Path) -> Option<Cache> {
-        let db = redb::Database::create(path).or_else(|_| {
+        let open = || redb::Builder::new().set_cache_size(32 << 20).create(path); // redb keeps up to 1 GB in memory otherwise
+        let db = open().or_else(|_| {
             let _ = std::fs::remove_file(path); // corrupt or from another version: start over, it's only a cache
-            redb::Database::create(path)
+            open()
         });
         db.ok().map(Cache)
     }
@@ -1519,6 +1520,8 @@ pub fn scan(paths: impl Iterator<Item = PathBuf> + Send, sigs: &Sigs, cache: Opt
     let workers = workers();
     let (path_tx, path_rx) = crossbeam_channel::bounded::<PathBuf>(workers * 32);
     let (res_tx, res_rx) = crossbeam_channel::bounded(workers * 32);
+    // files with several names (a third of C:\Windows): the name each was first checked under
+    let first_names = std::sync::Mutex::new(HashMap::<(u32, u64, String), String>::new());
     std::thread::scope(|s| {
         s.spawn(move || {
             for p in paths {
@@ -1528,7 +1531,7 @@ pub fn scan(paths: impl Iterator<Item = PathBuf> + Send, sigs: &Sigs, cache: Opt
             }
         });
         for _ in 0..workers {
-            let (rx, tx, downloads) = (path_rx.clone(), res_tx.clone(), &downloads);
+            let (rx, tx, downloads, first_names) = (path_rx.clone(), res_tx.clone(), &downloads, &first_names);
             s.spawn(move || {
                 sys::yield_to_user();
                 let mut scanner = Scanners::new(sigs);
@@ -1537,8 +1540,15 @@ pub fn scan(paths: impl Iterator<Item = PathBuf> + Send, sigs: &Sigs, cache: Opt
                         break;
                     }
                     let key = p.to_string_lossy().to_string();
-                    let cached = cache.and_then(|c| c.get(&key));
+                    let mut cached = cache.and_then(|c| c.get(&key));
                     let before = cached.clone();
+                    if let Some(c) = cache && cached.as_ref().is_none_or(|e| e.ver != sigs.ver) && let Some((drive, n)) = sys::shared_file(&p) {
+                        let first = first_names.lock().unwrap().entry((drive, n, ext_of(&key))).or_insert_with(|| key.clone()).clone();
+                        if first != key && let Some(mut e) = c.get(&first).filter(|e| e.ver == sigs.ver) {
+                            e.members = e.members.filter(|m| m.1.is_empty()); // findings inside carry the other name
+                            cached = Some(e);
+                        }
+                    }
                     let in_dl = key.to_lowercase().starts_with(downloads.as_str());
                     // a file that trips a bug in the scanner is reported and skipped; the scan goes on
                     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
