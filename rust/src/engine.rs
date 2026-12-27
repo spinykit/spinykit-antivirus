@@ -971,6 +971,28 @@ fn tar_exe() -> PathBuf {
     PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\tar.exe")
 }
 
+/// Starts a command without a console window, to read its output as it comes. The thread waits for its end (killed
+/// after `secs`) and returns (success, stderr).
+fn stream(cmd: &mut std::process::Command, secs: u64) -> Option<(std::process::ChildStdout, std::thread::JoinHandle<(bool, Vec<u8>)>)> {
+    use std::os::windows::process::CommandExt;
+    let mut child = cmd.creation_flags(0x0800_0000).stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().ok()?;
+    let (out, mut err) = (child.stdout.take()?, child.stderr.take()?);
+    let end = std::thread::spawn(move || {
+        let err_reader = std::thread::spawn(move || { let mut v = vec![]; let _ = err.read_to_end(&mut v); v });
+        let start = Instant::now();
+        let ok = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if start.elapsed().as_secs() < secs => std::thread::sleep(Duration::from_millis(10)),
+                _ => { let _ = child.kill(); break false }
+            }
+        };
+        (ok, err_reader.join().unwrap_or_default())
+    });
+    Some((out, end))
+}
+
 /// Runs a command without a console window and kills it after `secs`. None on failure or timeout.
 pub fn run(cmd: &mut std::process::Command, secs: u64) -> Option<std::process::Output> {
     use std::os::windows::process::CommandExt;
@@ -1009,14 +1031,14 @@ fn scan_packed(path: &Path, shown: &str, sigs: &Sigs, scanner: &mut Scanners, de
     }
     let tar = tar_exe();
     // bsdtar says so on stderr: "Encryption is not supported", "Reading encrypted data ...", "... passphrase"
-    let encrypted = |o: &std::process::Output| {
-        let e = String::from_utf8_lossy(&o.stderr).to_lowercase();
+    let encrypted = |stderr: &[u8]| {
+        let e = String::from_utf8_lossy(stderr).to_lowercase();
         if e.contains("encrypt") || e.contains("passphrase") {
             ENCRYPTED.set(true);
         }
     };
     let Some(listing) = run(std::process::Command::new(&tar).arg("-tvf").arg(path), 60) else { return vec![] };
-    encrypted(&listing);
+    encrypted(&listing.stderr);
     let text = String::from_utf8_lossy(&listing.stdout);
     let sizes: Option<Vec<u64>> = text.lines().filter(|l| l.starts_with('-'))
         .map(|l| l.split_whitespace().nth(4).and_then(|s| s.parse().ok())).collect();
@@ -1025,19 +1047,13 @@ fn scan_packed(path: &Path, shown: &str, sigs: &Sigs, scanner: &mut Scanners, de
         return vec![];
     }
     let mut found = vec![];
-    // rewritten as one tar stream on stdout and read in memory: members unpacked to disk were deleted by
-    // Windows Defender (or another antivirus) before we could read them, so the archive looked clean
-    let Some(out) = run(std::process::Command::new(&tar).arg("-cf").arg("-").arg(format!("@{}", path.display())), 120) else { return found };
-    encrypted(&out);
-    if !out.status.success() {
-        // the rewrite only says "(null)" about encrypted members; extracting to stdout (in memory) says why
-        if let Some(why) = run(std::process::Command::new(&tar).arg("-xOf").arg(path), 120) { encrypted(&why) }
-    }
+    // rewritten as one tar stream on stdout, each member checked in memory as it comes: members unpacked to disk were
+    // deleted by Windows Defender (or another antivirus) before we could read them, so the archive looked clean
+    let Some((out, end)) = stream(std::process::Command::new(&tar).arg("-cf").arg("-").arg(format!("@{}", path.display())), 600) else { return found };
     // members get the archive-member checks, so ClamAV's RAR/7z Container rules apply to them
     let container = ext_of(&path.to_string_lossy());
-    let mut stream = tar::Archive::new(Cursor::new(out.stdout));
-    let Ok(entries) = stream.entries() else { return found };
-    for mut e in entries.flatten() {
+    let mut stream = tar::Archive::new(out);
+    for mut e in stream.entries().into_iter().flatten().flatten() {
         if !e.header().entry_type().is_file() || e.size() > MAX_BYTES {
             continue;
         }
@@ -1049,6 +1065,16 @@ fn scan_packed(path: &Path, shown: &str, sigs: &Sigs, scanner: &mut Scanners, de
         let (mext, ms) = (ext_of(&rel), format!("{shown} > {rel}"));
         found.extend(member_findings(&data, &mext, &container, &ms, sigs, scanner));
         found.extend(scan_bytes(&data, &mext, &ms, sigs, scanner, depth + 1));
+    }
+    let _ = io::copy(&mut stream.into_inner(), &mut io::sink()); // the padding after the last member: lets tar end by itself
+    let (ok, stderr) = end.join().unwrap_or_default();
+    encrypted(&stderr);
+    if !ok {
+        // the rewrite only says "(null)" about encrypted members; extracting to stdout (in memory) says why
+        if let Some((mut out, end)) = self::stream(std::process::Command::new(&tar).arg("-xOf").arg(path), 120) {
+            let _ = io::copy(&mut out, &mut io::sink());
+            encrypted(&end.join().unwrap_or_default().1);
+        }
     }
     found
 }

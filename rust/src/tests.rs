@@ -689,11 +689,18 @@ fn real_signatures_and_ram() {
     let cache = Cache::open(&cache_dir.join("c.redb")).unwrap();
     let no_cache = std::env::var("SPINY_NOCACHE").is_ok(); // every file is read, as before a cache exists
     for pass in ["first", "repeat"].into_iter().take(if no_cache { 1 } else { 2 }) {
-        let (stop, mut n, mut peak, mut found) = (AtomicBool::new(false), 0u64, 0u64, 0);
+        let (stop, mut n, peak, mut found) = (AtomicBool::new(false), 0u64, std::sync::atomic::AtomicU64::new(0), 0);
         let t0 = std::time::Instant::now();
-        engine::scan(engine::walk(vec![target.clone().into()]), &s, Some(&cache).filter(|_| !no_cache), &HashSet::new(), &stop,
-            |_, _| { n += 1; if n % 1000 == 0 { peak = peak.max(ram_mb()); } }, |f| { found += 1; println!("  {} {} {}", f.kind, f.name, f.path); });
-        println!("{pass} scan {n} files in {:?}, findings={found}, peak ram {peak} MB, end {} MB", t0.elapsed(), ram_mb());
+        std::thread::scope(|t| {
+            t.spawn(|| while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                peak.fetch_max(ram_mb(), std::sync::atomic::Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            });
+            engine::scan(engine::walk(vec![target.clone().into()]), &s, Some(&cache).filter(|_| !no_cache), &HashSet::new(), &AtomicBool::new(false),
+                |_, _| n += 1, |f| { found += 1; println!("  {} {} {}", f.kind, f.name, f.path); });
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        println!("{pass} scan {n} files in {:?}, findings={found}, peak ram {} MB, end {} MB", t0.elapsed(), peak.into_inner(), ram_mb());
         // SPINY_PROFILE=1: where the time went, summed over all scan threads
         let mut p = std::mem::take(&mut *engine::PROFILE.lock().unwrap());
         p.sort_by_key(|e| std::cmp::Reverse(e.1));
