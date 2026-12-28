@@ -64,8 +64,8 @@ fn finding(kind: &'static str, name: impl Into<String>, path: impl Into<String>)
 // --- known-malware SHA-256 list --------------------------------------------
 
 /// Clean files on the community list: elevate.exe, which electron-builder puts into the apps it packs, the html2canvas
-/// 1.4.1 library, a sample Vite config and the adig.exe that comes with Git. Malware carries them too, which is how they got there.
-const NOT_MALWARE: [&str; 4] = ["da169efdf43f4f2e87937efaaaf328dd659e28740411d1904a5bd0908ea5e061",
+/// 1.4.1 library, a sample Vite config, the adig.exe that comes with Git and Apache's httpcore 4.4.16. Malware carries them too, which is how they got there.
+const NOT_MALWARE: [&str; 5] = ["6c9b3dd142a09dc468e23ad39aad6f75a0f2b85125104469f026e52a474e464f", "da169efdf43f4f2e87937efaaaf328dd659e28740411d1904a5bd0908ea5e061",
     "9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37",
     "e87e550794322e574a1fda0c1549a3c70dae5a93d9113417a429016838eab8cb", "4d36db3522a7b2dd10e0936e1004373c7ee65f10f7cd7920cd76410459c15a45"];
 
@@ -974,6 +974,9 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
     // game mods that steal accounts: the real code is an unreadable blob that a small loader decrypts and runs
     let modded = z.file_names().flatten().any(|n| ["fabric.mod.json", "META-INF/mods.toml", "mcmod.info"].contains(&n.as_ref()));
     let (mut blob, mut runs) = (false, false);
+    // Java trojans: a few loader classes that decrypt one big unreadable file and run it as code
+    let mut java = crate::model::Jar::default();
+    let (mut total, mut sealed, mut hollow, mut decrypts, mut loads) = (0, 0, 0, false, false);
     for i in 0..z.len() {
         if z.by_index_raw(i).is_ok_and(|m| m.encrypted()) {
             ENCRYPTED.set(true);
@@ -1011,6 +1014,18 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
             blob |= [".bin", ".dat", ".cfg", ".tmp"].contains(&mext.as_str()) && data.len() >= 4096 && !packed && entropy(&data) > 7.8;
             runs |= mext == ".class" && [&b"java/lang/ProcessBuilder"[..], b"defineClass"].iter().any(|k| data.windows(k.len()).any(|w| w == *k));
         }
+        if ext == ".jar" {
+            let has = |k: &[u8]| data.windows(k.len()).any(|w| w == k);
+            java.add(&mname, &data);
+            total += data.len();
+            if mname.ends_with(".class") {
+                hollow += (data.len() < 24) as usize; // no Java class is that short
+                decrypts |= has(b"javax/crypto");
+                loads |= has(b"defineClass");
+            } else if data.len() >= 64 << 10 && ![&b"\x1f\x8b"[..], b"PK", b"\x28\xb5\x2f\xfd", b"\xfd7zXZ"].iter().any(|m| data.starts_with(m)) && entropy(&data) > 7.99 {
+                sealed = sealed.max(data.len());
+            }
+        }
         // the real one is net.fabricmc
         if mname == "META-INF/MANIFEST.MF" && data.windows(23).any(|w| w == b"Main-Class: net.fabric.") {
             found.push(finding("suspicious", "Java program that poses as the Fabric mod loader", shown_base));
@@ -1020,6 +1035,15 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
     }
     if blob && runs {
         found.push(finding("suspicious", "Game mod that unpacks and runs hidden code", shown_base));
+    }
+    if sealed * 10 > total * 3 && decrypts && loads {
+        found.push(finding("suspicious", "Java program that decrypts and runs hidden code", shown_base));
+    }
+    if ext == ".jar" {
+        found.extend(java.verdict(z.file_names().flatten().filter(|n| !n.ends_with('/')).count()).map(|v| finding("suspicious", v, shown_base)));
+    }
+    if hollow >= 10 {
+        found.push(finding("suspicious", "Java program with a faked file list", shown_base));
     }
     found
 }
@@ -1506,7 +1530,7 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     // the publisher's own code (Office's signed vNextDiag.ps1 decodes Base64)
     // (and the same runtimes cached signed in C:\Windows\Installer's $PatchCache$)
     // the trained model judges unknown programs: a valid signature (on the file or its package) outranks it
-    let trained = |f: &Finding| f.name.starts_with(crate::model::VERDICT) || f.name.starts_with(crate::model::SCRIPT_VERDICT);
+    let trained = |f: &Finding| f.name.starts_with(crate::model::VERDICT) || [crate::model::SCRIPT_VERDICT, crate::model::JAR_VERDICT].contains(&f.name.as_str());
     let drop = |f: &Finding| (f.path != shown && f.name.starts_with("ClamAV: PUA.")) || trained(f)
         || (f.path == shown && list_kind == "suspicious" && (f.name.starts_with("Suspicious ") || f.name.starts_with("ClamAV: PUA.")));
     // admin-installed programs (Program Files, Windows) include unsigned uninstallers the model mistakes for droppers
@@ -2047,7 +2071,7 @@ mod behaviour_tests {
 
     #[test]
     fn copied_and_mapped_views_match() {
-        let p = std::env::current_exe().unwrap();
+        let p = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\kernel32.dll"); // below MAX_BYTES
         let f = std::fs::File::open(&p).unwrap();
         let (copy, map) = (super::view(&f, true).unwrap(), super::view(&f, false).unwrap());
         assert!(matches!(copy, super::View::Copy(_)) && matches!(map, super::View::Map(_)));

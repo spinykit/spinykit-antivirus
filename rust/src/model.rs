@@ -139,10 +139,105 @@ pub fn script_verdict(data: &[u8], ext: &str) -> Option<String> {
     }
     let (js, ps1) = BOTH.split_at(BOTH.len() / 2);
     let m = if ext == ".ps1" { ps1 } else { js };
+    (weigh(m, &script_features(data)) > 0.0).then(|| SCRIPT_VERDICT.to_string())
+}
+
+pub const JAR_VERDICT: &str = "Suspicious Java program: looks like malware to the trained model";
+
+/// What a Java program is made of, gathered member by member: the names and texts its classes use, and its shape.
+#[derive(Default)]
+pub struct Jar {
+    tokens: std::collections::HashSet<u32>,
+    members: usize,
+    classes: usize,
+    class_bytes: usize,
+    total: usize,
+    hollow: usize,
+    biggest: (usize, f64), // the largest member that is no class: size, entropy
+}
+
+// CRC-32, as in Python's zlib, which made the training features
+fn crc(parts: &[&[u8]]) -> u32 {
+    let mut c = flate2::Crc::new();
+    parts.iter().for_each(|p| c.update(p));
+    c.sum() % SCRIPT_DIM
+}
+
+/// The texts in a class file's constant pool; stops at the first thing that makes no sense.
+fn class_texts(b: &[u8]) -> Vec<&[u8]> {
+    let two = |p: usize| b.get(p..p + 2).map(|x| u16::from_be_bytes([x[0], x[1]]) as usize);
+    let (mut out, mut p, mut i, count) = (vec![], 10, 1, two(8).unwrap_or(0));
+    while i < count {
+        let size = match b.get(p) {
+            Some(1) => {
+                let Some(text) = two(p + 1).and_then(|n| b.get(p + 3..p + 3 + n)) else { break };
+                out.push(text);
+                2 + text.len()
+            }
+            Some(3 | 4 | 9..=12 | 17 | 18) => 4,
+            Some(5 | 6) => { i += 1; 8 } // long and double take two places
+            Some(7 | 8 | 16 | 19 | 20) => 2,
+            Some(15) => 3,
+            _ => break,
+        };
+        p += 1 + size;
+        i += 1;
+    }
+    out
+}
+
+impl Jar {
+    pub fn add(&mut self, name: &str, data: &[u8]) {
+        if self.members >= 6000 {
+            return;
+        }
+        self.members += 1;
+        self.total += data.len();
+        let name = name.to_lowercase();
+        if data.starts_with(b"\xca\xfe\xba\xbe") {
+            self.classes += 1;
+            self.class_bytes += data.len();
+            self.tokens.extend(class_texts(data).into_iter().filter(|t| (3..=80).contains(&t.len())).map(|t| crc(&[b"u:", t])));
+            return;
+        }
+        self.hollow += name.ends_with(".class") as usize;
+        let ext: String = name.rsplit_once('.').map_or("none".into(), |(_, e)| e.chars().take(12).collect());
+        self.tokens.insert(crc(&[b"ext:", ext.as_bytes()]));
+        if let Some(rest) = name.strip_prefix("meta-inf/") {
+            self.tokens.insert(crc(&[b"meta:", rest.chars().take(31).collect::<String>().as_bytes()]));
+        }
+        if data.len() > self.biggest.0 {
+            self.biggest = (data.len(), entropy(&data[..data.len().min(300_000)]));
+        }
+    }
+
+    /// Active feature indices (sorted, no repeats); `files`: how many members the archive lists.
+    pub fn features(mut self, files: usize) -> Vec<u32> {
+        let (size, dense) = self.biggest;
+        for t in [
+            format!("n:{}", log2_bin(files)), format!("nc:{}", log2_bin(self.classes)), format!("ck:{}", log2_bin(self.class_bytes)),
+            format!("big:{}:{}", log2_bin(size), (dense * 4.0) as u32), format!("share:{}:{}", size * 10 / self.total.max(1), dense as u32),
+            format!("hollow:{}", log2_bin(self.hollow)),
+        ] {
+            self.tokens.insert(crc(&[t.as_bytes()]));
+        }
+        let mut out: Vec<u32> = self.tokens.into_iter().collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The trained model's word on the whole program. jar_model.bin is made by tools/model/train_jar.py.
+    pub fn verdict(self, files: usize) -> Option<String> {
+        const M: &[u8] = include_bytes!("jar_model.bin");
+        (self.classes > 0 && weigh(M, &self.features(files)) > 0.0).then(|| JAR_VERDICT.to_string())
+    }
+}
+
+/// A model file's score: bias and scale as f32, then one signed byte per feature. Above 0 is malware.
+fn weigh(m: &[u8], found: &[u32]) -> f32 {
     let num = |o: usize| f32::from_le_bytes(m[o..o + 4].try_into().unwrap());
-    let found = script_features(data);
     let sum: i32 = found.iter().map(|&i| m[8 + i as usize] as i8 as i32).sum();
-    (num(0) + num(4) * sum as f32 / (found.len() as f32).sqrt() > 0.0).then(|| SCRIPT_VERDICT.to_string())
+    num(0) + num(4) * sum as f32 / (found.len().max(1) as f32).sqrt()
 }
 
 /// Weights in pe_model.txt: first line the bias and the reporting threshold, then "index weight" lines.

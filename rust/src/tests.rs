@@ -467,6 +467,21 @@ fn seven_zip_and_tar_gz_via_bsdtar() {
 }
 
 #[test]
+fn java_programs_that_hide_their_code_are_flagged() {
+    let mut x = 1u32;
+    let noise: Vec<u8> = (0..100_000).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as u8 }).collect();
+    let s = sigs(None);
+    let names = |files: &[(&str, &[u8])]| engine::check_bytes(&zip_bytes(files), "a.jar", &s, &mut engine::Scanners::new(&s)).into_iter().map(|f| f.name).collect::<Vec<_>>();
+    let loader = b"javax/crypto/Cipher defineClass and the rest of a class".as_slice();
+    assert_eq!(names(&[("a/A.class", loader), ("b.dat", &noise)]), ["Java program that decrypts and runs hidden code"]);
+    assert_eq!(include_bytes!("jar_model.bin").len(), 8 + crate::model::SCRIPT_DIM as usize);
+    assert!(names(&[("a/A.class", b"javax/crypto/Cipher and the rest of a class"), ("b.dat", &noise)]).is_empty());
+    assert!(names(&[("a/A.class", loader), ("b.dat", &noise), ("lib/B.class", &[7; 400_000])]).is_empty()); // a small part of a big program
+    let list: Vec<String> = (0..12).map(|i| format!("a/{i}.class")).collect();
+    assert_eq!(names(&list.iter().map(|n| (n.as_str(), b"x".as_slice())).collect::<Vec<_>>()), ["Java program with a faked file list"]);
+}
+
+#[test]
 fn packed_files_are_opened_whatever_their_name_says() {
     let (d, src) = (tmp(), tmp());
     std::fs::write(src.join("bad.bin"), BAD).unwrap();
@@ -2213,6 +2228,25 @@ fn features_from_stdin() {
     while let (Some(name), Some(data)) = (frame(&mut input), frame(&mut input)) {
         let f = crate::model::features(&data);
         println!("FEAT\t{}\t{}", String::from_utf8_lossy(&name), f.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+    }
+}
+
+/// Java model training input: the feature numbers of the .jar files named in the list SPINY_LIST.
+#[test]
+#[ignore]
+fn jar_features_out() {
+    for p in std::fs::read_to_string(std::env::var("SPINY_LIST").unwrap()).unwrap().lines() {
+        let Some(mut z) = std::fs::File::open(p).ok().and_then(|f| zip::ZipArchive::new(f).ok()) else { continue };
+        let files = z.file_names().flatten().filter(|n| !n.ends_with('/')).count();
+        let mut jar = crate::model::Jar::default();
+        for i in 0..z.len() {
+            let Ok(mut m) = z.by_index(i) else { continue };
+            let mut data = vec![];
+            if !m.is_dir() && std::io::Read::read_to_end(&mut m, &mut data).is_ok() {
+                jar.add(&m.name().unwrap(), &data);
+            }
+        }
+        println!("FEAT\t{p}\t{}", jar.features(files).iter().map(u32::to_string).collect::<Vec<_>>().join(","));
     }
 }
 
