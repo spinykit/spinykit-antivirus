@@ -311,6 +311,18 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         generated |= ["child_process", "process.env"].iter().all(|k| t.contains(k)) && t.matches("_0x").count() >= 2000;
         // obfuscator.io without its usual names: its table of strings is put in order by endless parseInt sums
         generated |= data.len() < 65_536 && t.matches("parseint(").count() >= 60;
+        // most of the file is lines of quoted text without a space, and a little code that decodes them
+        // (fonts and modules packed into web pages and libraries look alike, but name what they belong to)
+        let packed: usize = raw.lines().map(|l| l.trim().trim_end_matches([',', ';', '+', ' ', ')', ']']).trim_start_matches(['(', '[', ' ']))
+            .filter(|l| l.len() >= 60 && l.starts_with(['"', '\'']) && l.ends_with(['"', '\'']) && !l.contains(' ')).map(str::len).sum();
+        runs_decoded |= raw.len() > 30_000 && packed * 2 > raw.len() && t.contains("charcodeat")
+            && !["exports", "document", "window", "define(", "export "].iter().any(|k| t.contains(k));
+        if host && data.len() < 50_000 && ["adodb.stream", "-windowstyle", "downloadfile"].iter().all(|k| t.contains(k)) {
+            out.push("Suspicious script: Downloads and runs code".to_string());
+        }
+        if host && ["expandenvironmentstrings", "createtextfile", "copyfile", ".run"].iter().all(|k| t.contains(k)) {
+            out.push("Suspicious script: Copies itself and starts programs".to_string());
+        }
         // every letter written as \u0041
         let coded = raw.matches("\\u00").count();
         generated |= coded >= 1000 && coded * 6 * 10 >= raw.len() * 4;
@@ -366,6 +378,13 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
     if (web_type && host || matches!(ext, ".bat" | ".cmd")) && t.contains("win32_processstartup") {
         out.push("Suspicious script: Starts a program with a hidden window".to_string());
     }
+    if matches!(ext, ".bat" | ".cmd") && (t.contains("executeglobal")
+        || (t.len() < 4000 && ["currentversion\\run", "msiexec", "http"].iter().all(|k| t.contains(k)))) {
+        out.push("Suspicious script: Sets up code that runs later".to_string());
+    }
+    if matches!(ext, ".vbs" | ".vbe") && t.len() < 20_000 && ["xmlhttp", "powershell", "bypass", ".run"].iter().all(|k| t.contains(k)) {
+        out.push("Suspicious script: Downloads and runs code".to_string());
+    }
     // a short script that fetches a program and starts it
     if matches!(ext, ".bat" | ".cmd" | ".ps1") && t.len() < 2000 && t.contains("http") && t.contains(".exe")
         && ((t.contains("curl") && t.lines().any(|l| l.split(['&', ';']).any(|c| c.trim_start().starts_with("start ")))
@@ -384,6 +403,7 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         if t.len() < 20_000 && [".downloadfile(", "start-process", ".exe", "hidden"].iter().all(|k| t.contains(k)) {
             out.push("Suspicious script: Downloads and runs code".to_string());
         }
+        runs_decoded |= t.len() < 50_000 && ["downloaddata", "-bxor", "invoke("].iter().all(|k| t.contains(k));
         // a bare network connection whose bytes become a program or a command
         if t.len() < 20_000 && ["tcpclient", "getstream", ".exe"].iter().all(|k| t.contains(k)) && ["memorystream", "getbytes"].iter().any(|k| t.contains(k)) {
             out.push("Suspicious script: Takes commands from another computer".to_string());
