@@ -2372,6 +2372,37 @@ fn hidden_and_node_scripts_are_flagged() {
     assert_eq!(crate::script::check(b"$b = $w.DownloadData($u); [Reflection.Assembly]::Load($b)"), ["Suspicious script: Loads a downloaded program into memory"]);
 }
 
+#[test]
+fn tiny_programs_are_judged_by_what_they_can_do() {
+    let role = |f: &[&str]| engine::pe_role(&f.iter().map(|f| format!("kernel32.dll!{f}")).collect::<Vec<_>>());
+    let clip = ["getclipboarddata", "setclipboarddata", "getclipboardsequencenumber", "sleep", "globallock"];
+    assert!(role(&clip).unwrap().contains("copy"));
+    assert_eq!(role(&[&clip[..], &["createwindowexw"]].concat()), None); // a clipboard manager has a window
+    assert_eq!(role(&clip[1..]), None);
+    let load = ["virtualalloc", "createthread", "sleep", "disablethreadlibrarycalls"];
+    assert!(role(&load).unwrap().contains("memory"));
+    assert_eq!(role(&[&load[..], &["readfile", "writefile", "closehandle"]].concat()), None);
+}
+
+/// False-alarm check of `pe_role` over the clean programs under SPINY_SCAN (folders separated by ';').
+#[test]
+#[ignore]
+fn program_roles_on_dirs() {
+    let mut n = 0;
+    for dir in std::env::var("SPINY_SCAN").expect("SPINY_SCAN").split(';') {
+        for e in walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file()) {
+            let ext = engine::ext_of(&e.path().to_string_lossy());
+            if ![".exe", ".dll", ".scr", ".cpl", ".ocx", ".pyd", ".node"].contains(&ext.as_str()) || e.metadata().map_or(true, |m| m.len() > 4 << 20) { continue }
+            let Ok(data) = std::fs::read(e.path()) else { continue };
+            n += 1;
+            if let Some(r) = engine::pe_role(&engine::pe_imports(&data, &engine::pe_sections(&data))) {
+                println!("HIT {r} {}", e.path().display());
+            }
+        }
+    }
+    println!("scripts checked: {n}");
+}
+
 /// Model training input: features of the clean programs under SPINY_SCAN (folders separated by ';').
 #[test]
 #[ignore]

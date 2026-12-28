@@ -444,6 +444,20 @@ fn pe_rva(data: &[u8], sections: &[Section], r: u32) -> Option<usize> {
     Some(s.2.as_ptr() as usize - data.as_ptr() as usize + (r - s.4) as usize).filter(|&o| o < data.len())
 }
 
+/// What a very small program is for, told by the few Windows functions it can call at all.
+pub(crate) fn pe_role(imports: &[String]) -> Option<&'static str> {
+    let has = |f: &str| imports.iter().any(|i| i.split_once('!').is_some_and(|(_, n)| n == f));
+    // C runtime functions say nothing about the purpose
+    let own = imports.iter().filter(|i| !["crt", "vcruntime", "msvcp"].iter().any(|r| i.split('!').next().unwrap_or("").contains(r))).count();
+    // watches the clipboard and writes to it, with no window of its own: swaps copied wallet addresses
+    if own <= 40 && ["getclipboarddata", "setclipboarddata", "getclipboardsequencenumber"].iter().all(|f| has(f))
+        && !["createwindowexw", "createwindowexa", "registerclassexw", "registerclassexa"].iter().any(|f| has(f)) {
+        return Some("changes what you copy, without a window");
+    }
+    // memory, a thread and next to nothing else: starts code it carries as data
+    (own <= 6 && has("virtualalloc") && has("createthread") && !has("getprocaddress")).then_some("only loads hidden code into memory")
+}
+
 /// Imported functions as "dll!function" (lowercase; "dll!#n" for imports by number).
 pub(crate) fn pe_imports(data: &[u8], sections: &[Section]) -> Vec<String> {
     let u32at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
@@ -622,6 +636,7 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
     if pe_dir(data, 14).is_some() && crypter_names(data) >= 40 {
         hits.push("Suspicious program: machine-made names in its code".into());
     }
+    hits.extend(pe_role(&pe_imports(data, &sections)).map(|r| format!("Suspicious program: {r}")));
     hits.extend(timed("program model", || crate::model::verdict(data, &sections)));
     // .pyc: PyInstaller's scripts and modules (marshalled code keeps its strings as they are)
     if ext == ".js" && obfuscated_js(data) {
