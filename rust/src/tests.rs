@@ -467,6 +467,41 @@ fn seven_zip_and_tar_gz_via_bsdtar() {
 }
 
 #[test]
+fn packed_files_are_opened_whatever_their_name_says() {
+    let (d, src) = (tmp(), tmp());
+    std::fs::write(src.join("bad.bin"), BAD).unwrap();
+    let tar = PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\tar.exe");
+    let pack = |fmt: &str| {
+        let f = src.join("out");
+        assert!(std::process::Command::new(&tar).args(["-c", fmt, "-f"]).arg(&f).arg("-C").arg(&*src).arg("bad.bin").status().unwrap().success());
+        std::fs::read(f).unwrap()
+    };
+    let gz = |data: &[u8], name: Option<&str>| {
+        let b = flate2::GzBuilder::new();
+        let mut z = match name { Some(n) => b.filename(n), None => b }.write(vec![], flate2::Compression::fast());
+        std::io::Write::write_all(&mut z, data).unwrap();
+        z.finish().unwrap()
+    };
+    let (seven, iso) = (pack("--format=7zip"), pack("--format=iso9660"));
+    std::fs::write(d.join("a.bin.gz"), gz(BAD, None)).unwrap();
+    std::fs::write(d.join("b.gz"), gz(BAD, Some("x/real.exe"))).unwrap();
+    std::fs::write(d.join("c.zip"), &seven).unwrap();
+    std::fs::write(d.join("d.gz"), &seven).unwrap();
+    std::fs::write(d.join("e.iso.gz"), gz(&iso, None)).unwrap();
+    std::fs::write(d.join("f.rar"), zip_bytes(&[("bad.bin", BAD)])).unwrap();
+    std::fs::write(d.join("g.zip"), zip_bytes(&[("in/h.7z", &seven)])).unwrap();
+    assert_eq!(run(&d, &sigs(None), None, &HashSet::new()), [
+        t("threat", "Test-Bad", "a.bin.gz > a.bin"),
+        t("threat", "Test-Bad", "b.gz > real.exe"),
+        t("threat", "Test-Bad", "c.zip > bad.bin"),
+        t("threat", "Test-Bad", "d.gz > bad.bin"),
+        t("threat", "Test-Bad", "e.iso.gz > e.iso > bad.bin"),
+        t("threat", "Test-Bad", "f.rar > bad.bin"),
+        t("threat", "Test-Bad", "g.zip > in/h.7z > bad.bin"),
+    ]);
+}
+
+#[test]
 fn clam_index_from_cvd() {
     let d = tmp();
     let (good, sect) = (b"clam test sample".as_slice(), b"section bytes".as_slice());

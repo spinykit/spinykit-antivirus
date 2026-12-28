@@ -32,7 +32,7 @@ const CONTAINERS: &[&str] = &[".exe", ".pdf", ".one", ".doc", ".dot", ".xls", ".
                             ".rtf", ".html", ".htm", ".svg", ".asar"];
 // bsdtar 3.8 (System32 tar.exe) reads all of these; .img is usually an ISO. It can't read .vhd, .msi or .arj.
 const PACKED_EXT: &[&str] = &[".rar", ".7z", ".zipx", ".iso", ".img", ".cab", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".tbz2", ".txz",
-                              ".zst", ".tzst", ".cpio", ".xar"];
+                              ".zst", ".tzst", ".cpio", ".xar", ".lzh", ".lha", ".z"];
 // YARA only runs on types that can carry code; skipping photos/videos makes the first scan several times faster
 const YARA_EXTRA: &[&str] = &[".doc", ".xls", ".ppt", ".rtf", ".pdf", ".htm", ".html", ".svg", ".wsf", ".chm", ".one",
                               ".iso", ".img", ".py", ".pyc", ".sh", ".so", ".dylib", ".elf", ".bin", ".dat", ".tmp", ""];
@@ -816,6 +816,46 @@ fn sfx(data: &[u8]) -> Option<(usize, &'static str)> {
         .min()
 }
 
+/// An archive's type by its content: mails carry a .rar named .zip or .gz, and WinRAR and 7-Zip open it all the same.
+fn archive_type<'a>(head: &[u8], ext: &'a str) -> &'a str {
+    let zip = ARCHIVE_EXT.contains(&ext);
+    if !zip && !PACKED_EXT.contains(&ext) {
+        return ext;
+    }
+    match head {
+        [b'P', b'K', 3, 4, ..] => if zip || ext == ".zipx" { ext } else { ".zip" },
+        [b'R', b'a', b'r', b'!', ..] => ".rar",
+        [b'7', b'z', 0xbc, 0xaf, ..] => ".7z",
+        [b'M', b'S', b'C', b'F', ..] => ".cab",
+        [0x1f, 0x8b, ..] => ".gz",
+        _ => ext,
+    }
+}
+
+/// A single file packed with gzip (invoice.js.gz), checked like an archive member. None: it holds a tar, bsdtar's job.
+fn scan_gz(src: impl Read, shown: &str, sigs: &Sigs, scanner: &mut Scanners, depth: u32) -> Option<Vec<Finding>> {
+    let mut gz = flate2::read::MultiGzDecoder::new(src);
+    let mut data = vec![];
+    let _ = (&mut gz).take(512).read_to_end(&mut data);
+    let file = shown.rsplit([' ', '/', '\\']).next().unwrap_or("").to_lowercase();
+    if data.get(257..262) == Some(b"ustar") || file.ends_with(".tgz") || file.ends_with(".tar.gz") {
+        return None;
+    }
+    let name = gz.header().and_then(|h| h.filename()).map(|n| String::from_utf8_lossy(n).into_owned())
+        .and_then(|n| n.rsplit(['/', '\\']).next().map(String::from)).filter(|n| !n.is_empty())
+        .unwrap_or_else(|| file.rsplit_once('.').map_or("file", |f| f.0).to_string());
+    let most = MAX_BYTES.min(LEFT.get());
+    // a damaged end still leaves what came before it
+    let _ = gz.take(most + 1).read_to_end(&mut data);
+    if data.len() as u64 > most || !take(data.len() as u64) {
+        return Some(vec![]);
+    }
+    let (ext, shown) = (ext_of(&name), format!("{shown} > {name}"));
+    let mut found = member_findings(&data, &ext, ".gz", &shown, sigs, scanner);
+    found.extend(scan_bytes(&data, &ext, &shown, sigs, scanner, depth + 1));
+    Some(found)
+}
+
 /// Opens an archive held in memory (an archive member, or a program's appended archive) at nesting `depth`.
 fn scan_bytes(data: &[u8], ext: &str, shown: &str, sigs: &Sigs, scanner: &mut Scanners, depth: u32) -> Vec<Finding> {
     if depth >= MAX_DEPTH {
@@ -826,17 +866,27 @@ fn scan_bytes(data: &[u8], ext: &str, shown: &str, sigs: &Sigs, scanner: &mut Sc
     }
     // a .docx renamed .doc (or .xlsx renamed .xls): Office opens it by its content, so must we
     let ext = if data.starts_with(b"PK\x03\x04") && matches!(ext, ".doc" | ".dot" | ".xls" | ".xlt" | ".ppt" | ".pps" | ".rtf") { ".docx" } else { ext };
+    let ext = archive_type(data, ext);
     if ARCHIVE_EXT.contains(&ext) || OFFICE_X.contains(&ext) {
         return scan_zip(Cursor::new(data), shown, ext, sigs, scanner, depth);
     }
-    if PACKED_EXT.contains(&ext) && !NO_DISK.load(Relaxed) {
-        // bsdtar needs a file: a temp copy in our data folder (full scans skip it), deleted right after
+    if PACKED_EXT.contains(&ext) {
+        if ext == ".gz" && let Some(found) = scan_gz(data, shown, sigs, scanner, depth) {
+            return found;
+        }
+        if NO_DISK.load(Relaxed) {
+            return vec![];
+        }
+        // bsdtar has to jump around in the file: a temp copy in our data folder (full scans skip it) that nobody else can
+        // open, so no other antivirus takes it away before we have looked inside; Windows deletes it when we let go
         let nanos = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let tmp = data_dir().join(format!("inner-{}-{nanos}{ext}", std::process::id()));
-        let found = std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(&tmp, data))
-            .map(|_| scan_packed(&tmp, shown, sigs, scanner, depth)).unwrap_or_default();
-        let _ = std::fs::remove_file(&tmp);
-        return found;
+        use std::os::windows::fs::OpenOptionsExt;
+        return std::fs::create_dir_all(data_dir())
+            .and_then(|_| std::fs::OpenOptions::new().read(true).write(true).create_new(true).share_mode(0)
+                .custom_flags(0x0400_0000).attributes(0x100).open(&tmp)) // delete on close, temporary
+            .and_then(|mut f| io::Write::write_all(&mut f, data).map(|_| f))
+            .map(|f| scan_packed(f, ext, shown, sigs, scanner, depth)).unwrap_or_default();
     }
     // OLE2 streams, document attachments, smuggled payloads, UDF files: checked like archive members
     let (container, files) = crate::docs::embedded(data);
@@ -994,11 +1044,13 @@ fn tar_exe() -> PathBuf {
     PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\tar.exe")
 }
 
-/// Starts a command without a console window, to read its output as it comes. The thread waits for its end (killed
+/// Starts a command without a console window, with `input` as its standard input, to read its output as it comes. The thread waits for its end (killed
 /// after `secs`) and returns (success, stderr).
-fn stream(cmd: &mut std::process::Command, secs: u64) -> Option<(std::process::ChildStdout, std::thread::JoinHandle<(bool, Vec<u8>)>)> {
+fn stream(cmd: &mut std::process::Command, input: &File, secs: u64) -> Option<(std::process::ChildStdout, std::thread::JoinHandle<(bool, Vec<u8>)>)> {
     use std::os::windows::process::CommandExt;
-    let mut child = cmd.creation_flags(0x0800_0000).stdin(std::process::Stdio::null())
+    let mut input = input.try_clone().ok()?; // the same place in the file: one command at a time
+    input.rewind().ok()?;
+    let mut child = cmd.creation_flags(0x0800_0000).stdin(input)
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().ok()?;
     let (out, mut err) = (child.stdout.take()?, child.stderr.take()?);
     let end = std::thread::spawn(move || {
@@ -1041,14 +1093,14 @@ pub fn run(cmd: &mut std::process::Command, secs: u64) -> Option<std::process::O
 }
 
 /// rar/7z/iso/cab/tar/zipx: lists sizes first (zip-bomb guard), then reads the members in memory
-/// and checks them like archive members.
-fn scan_packed(path: &Path, shown: &str, sigs: &Sigs, scanner: &mut Scanners, depth: u32) -> Vec<Finding> {
+/// and checks them like archive members. bsdtar gets the open file itself, not its name.
+fn scan_packed(mut file: File, container: &str, shown: &str, sigs: &Sigs, scanner: &mut Scanners, depth: u32) -> Vec<Finding> {
     // a UDF-only disk image: bsdtar can't read it, so our own reader lists its files
     let mut head = vec![];
-    let _ = File::open(path).and_then(|f| f.take(64 << 10).read_to_end(&mut head));
+    let _ = file.rewind().and_then(|_| (&mut file).take(64 << 10).read_to_end(&mut head));
     if crate::docs::is_udf(&head) {
-        return match std::fs::metadata(path) {
-            Ok(m) if m.len() <= MAX_BYTES => std::fs::read(path).map(|d| scan_bytes(&d, ".udf", shown, sigs, scanner, depth)).unwrap_or_default(),
+        return match file.metadata() {
+            Ok(m) if m.len() <= MAX_BYTES => file.read_to_end(&mut head).map(|_| scan_bytes(&head, ".udf", shown, sigs, scanner, depth)).unwrap_or_default(),
             _ => vec![],
         };
     }
@@ -1060,21 +1112,23 @@ fn scan_packed(path: &Path, shown: &str, sigs: &Sigs, scanner: &mut Scanners, de
             ENCRYPTED.set(true);
         }
     };
-    let Some(listing) = run(std::process::Command::new(&tar).arg("-tvf").arg(path), 60) else { return vec![] };
-    encrypted(&listing.stderr);
-    let text = String::from_utf8_lossy(&listing.stdout);
+    let Some((mut out, end)) = stream(std::process::Command::new(&tar).arg("-tvf").arg("-"), &file, 60) else { return vec![] };
+    let mut listing = vec![];
+    let _ = out.read_to_end(&mut listing);
+    let (listed, stderr) = end.join().unwrap_or_default();
+    encrypted(&stderr);
+    let text = String::from_utf8_lossy(&listing);
     let sizes: Option<Vec<u64>> = text.lines().filter(|l| l.starts_with('-'))
         .map(|l| l.split_whitespace().nth(4).and_then(|s| s.parse().ok())).collect();
-    let Some(sizes) = sizes else { return vec![] };
-    if !listing.status.success() || sizes.is_empty() || !take(sizes.iter().sum()) {
+    let Some(sizes) = sizes.filter(|s| listed && !s.is_empty()) else { return vec![] };
+    if !take(sizes.iter().sum()) {
         return vec![];
     }
     let mut found = vec![];
     // rewritten as one tar stream on stdout, each member checked in memory as it comes: members unpacked to disk were
     // deleted by Windows Defender (or another antivirus) before we could read them, so the archive looked clean
-    let Some((out, end)) = stream(std::process::Command::new(&tar).arg("-cf").arg("-").arg(format!("@{}", path.display())), 600) else { return found };
+    let Some((out, end)) = stream(std::process::Command::new(&tar).args(["-cf", "-", "@-"]), &file, 600) else { return found };
     // members get the archive-member checks, so ClamAV's RAR/7z Container rules apply to them
-    let container = ext_of(&path.to_string_lossy());
     let mut stream = tar::Archive::new(out);
     for mut e in stream.entries().into_iter().flatten().flatten() {
         if !e.header().entry_type().is_file() || e.size() > MAX_BYTES {
@@ -1086,7 +1140,7 @@ fn scan_packed(path: &Path, shown: &str, sigs: &Sigs, scanner: &mut Scanners, de
             continue;
         }
         let (mext, ms) = (ext_of(&rel), format!("{shown} > {rel}"));
-        found.extend(member_findings(&data, &mext, &container, &ms, sigs, scanner));
+        found.extend(member_findings(&data, &mext, container, &ms, sigs, scanner));
         found.extend(scan_bytes(&data, &mext, &ms, sigs, scanner, depth + 1));
     }
     let _ = io::copy(&mut stream.into_inner(), &mut io::sink()); // the padding after the last member: lets tar end by itself
@@ -1094,7 +1148,7 @@ fn scan_packed(path: &Path, shown: &str, sigs: &Sigs, scanner: &mut Scanners, de
     encrypted(&stderr);
     if !ok {
         // the rewrite only says "(null)" about encrypted members; extracting to stdout (in memory) says why
-        if let Some((mut out, end)) = self::stream(std::process::Command::new(&tar).arg("-xOf").arg(path), 120) {
+        if let Some((mut out, end)) = self::stream(std::process::Command::new(&tar).arg("-xOf").arg("-"), &file, 120) {
             let _ = io::copy(&mut out, &mut io::sink());
             encrypted(&end.join().unwrap_or_default().1);
         }
@@ -1421,12 +1475,20 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
         // opened once per file and signature version: the result is cached with the entry
         let (encrypted, inner) = entry.members.take().unwrap_or_else(|| {
             let mut inner = vec![];
-            if ARCHIVE_EXT.contains(&ext.as_str()) || OFFICE_X.contains(&ext.as_str()) {
+            let mut head = vec![];
+            if ARCHIVE_EXT.contains(&ext.as_str()) || PACKED_EXT.contains(&ext.as_str()) {
+                let _ = File::open(path).and_then(|f| f.take(8).read_to_end(&mut head));
+            }
+            let kind = archive_type(&head, &ext);
+            if ARCHIVE_EXT.contains(&kind) || OFFICE_X.contains(&ext.as_str()) {
                 if let Ok(f) = File::open(path) {
                     inner = timed("file: archive members", || scan_zip(io::BufReader::new(f), &shown, &ext, sigs, scanner, depth));
                 }
-            } else if PACKED_EXT.contains(&ext.as_str()) {
-                inner = timed("file: archive members", || scan_packed(path, &shown, sigs, scanner, depth));
+            } else if PACKED_EXT.contains(&kind) {
+                inner = timed("file: archive members", || {
+                    let single = if kind == ".gz" { File::open(path).ok().and_then(|f| scan_gz(f, &shown, sigs, scanner, depth)) } else { None };
+                    single.or_else(|| Some(scan_packed(File::open(path).ok()?, kind, &shown, sigs, scanner, depth))).unwrap_or_default()
+                });
             } else if (CONTAINERS.contains(&ext.as_str()) || crate::mail::MAIL_EXT.contains(&ext.as_str())) && entry.size <= MAX_BYTES {
                 if let Ok(map) = File::open(path).and_then(|f| view(&f, sys::can_vanish(path))) {
                     inner = timed("file: archive members", || scan_bytes(&map, &ext, &shown, sigs, scanner, depth));
