@@ -418,13 +418,18 @@ impl App {
     fn start(self: &Arc<Self>, what: String, auto: bool) -> Value {
         self.stop.store(false, Relaxed);
         let app = self.clone();
-        std::thread::spawn(move || app.run(&what, auto));
+        std::thread::spawn(move || {
+            // an error inside Spinykit (logged by the hook in main) must not leave the window scanning forever
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.run(&what, auto))).is_err() {
+                app.js("done", &[json!(0), json!("Something went wrong inside Spinykit. Please start the scan again.")]);
+            }
+        });
         json!(true)
     }
 
     fn run(&self, what: &str, auto: bool) {
         self.sigs(); // wait for the first load
-        let _busy = self.busy.lock().unwrap();
+        let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner()); // an earlier scan that failed doesn't block this one
         // manual scans add ClamAV's body/logical rules; they are dropped again when the scan ends
         let sigs = if update::has_body_rules(&data_dir()) {
             self.js("progress", &[json!(0), json!("Loading the detection rules…")]);
@@ -1146,6 +1151,7 @@ fn main() -> wry::Result<()> {
         sys::thaw_mode();
         return Ok(());
     }
+    std::panic::set_hook(Box::new(|e| log_event(&format!("error: {}", e.to_string().replace('\n', " ")))));
     if std::env::args().nth(1).as_deref() == Some("--update") {
         if let Err(e) = update::update_signatures(&data_dir()) { println!("{e}") }
         return Ok(());
