@@ -483,7 +483,8 @@ pub fn convert(cvd_dir: &std::path::Path) -> std::io::Result<(String, usize, usi
                 let name = line.split([':', ';']).next().unwrap_or("");
                 // PUA "Packer" rules flag any program built with some packer or linker (clean NVIDIA, OBS, Microsoft
                 // DLLs in Program Files): noise, and packed code gets our own checks anyway
-                if let Some(r) = rule.filter(|_| !name.starts_with("PUA.") || !name.contains(".Packer.")) {
+                // and "LibreOfficeMacro" is any text that mentions a Basic macro (scripts that drive LibreOffice)
+                if let Some(r) = rule.filter(|_| !name.starts_with("PUA.") || !(name.contains(".Packer.") || name.contains(".LibreOfficeMacro"))) {
                     rules.push((name.to_string(), r));
                 }
             }

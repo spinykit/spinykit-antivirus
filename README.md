@@ -24,7 +24,7 @@ Spinykit runs next to Microsoft Defender and does not replace it: leave Defender
 - ✅ **Three scans**: quick (running programs and their memory, startup items, Downloads, Desktop, Temp), full, or any folder
 - ✅ **Real-time protection** for Downloads, Desktop, Startup, Temp and AppData, plus USB drives when plugged in
 - ✅ **New programs are paused** moments after they start: unsigned ones in your user folder wait until they are checked, and malware is stopped
-- ✅ **Trained models** that judge Windows programs, JavaScript, PowerShell and Java files no signature knows yet
+- ✅ **Trained models** that judge Windows programs, JavaScript, PowerShell, Python and Java files no signature knows yet
 - ✅ **Ransomware decoys**: hidden documents that raise an alarm when something changes them, and stop the program if it is unsigned and can be identified
 - ✅ **Malicious downloads** recognised by where they came from (URLhaus)
 - ✅ **Archives and installers** opened in memory: zip, rar, 7z, cab, tar, iso, self-extractors, UPX, NSIS, PyInstaller, .NET bundles

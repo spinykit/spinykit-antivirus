@@ -129,16 +129,16 @@ pub fn script_features(data: &[u8]) -> Vec<u32> {
 
 pub const SCRIPT_VERDICT: &str = "Suspicious script: looks like malware to the trained model";
 
-/// The trained model's word on a JavaScript or PowerShell file; other script types had too few clean examples to learn
-/// from. script_model.bin (made by tools/model/train_script.py) holds one model for each of the two: bias and scale as f32,
-/// then one signed byte per feature.
+/// The trained model's word on a JavaScript, PowerShell or Python file; other script types had too few clean examples to
+/// learn from. script_model.bin (made by tools/model/train_script.py) holds one model for each of the first two, py_model.bin
+/// (train_rounds.py) the third: bias and scale as f32, then one signed byte per feature.
 pub fn script_verdict(data: &[u8], ext: &str) -> Option<String> {
     const BOTH: &[u8] = include_bytes!("script_model.bin");
-    if !matches!(ext, ".js" | ".jse" | ".ps1") || !(200..4 << 20).contains(&data.len()) {
+    if !matches!(ext, ".js" | ".jse" | ".ps1" | ".py") || !(200..4 << 20).contains(&data.len()) {
         return None;
     }
     let (js, ps1) = BOTH.split_at(BOTH.len() / 2);
-    let m = if ext == ".ps1" { ps1 } else { js };
+    let m = match ext { ".py" => include_bytes!("py_model.bin"), ".ps1" => ps1, _ => js };
     (weigh(m, &script_features(data)) > 0.0).then(|| SCRIPT_VERDICT.to_string())
 }
 
@@ -226,7 +226,7 @@ impl Jar {
         out
     }
 
-    /// The trained model's word on the whole program. jar_model.bin is made by tools/model/train_jar.py.
+    /// The trained model's word on the whole program. jar_model.bin is made by tools/model/train_rounds.py.
     pub fn verdict(self, files: usize) -> Option<String> {
         const M: &[u8] = include_bytes!("jar_model.bin");
         (self.classes > 0 && weigh(M, &self.features(files)) > 0.0).then(|| JAR_VERDICT.to_string())
@@ -306,6 +306,8 @@ fn the_script_model_tells_a_loader_from_a_library() {
     let hidden = "var _0xab12 = _0xcd34(0x1f, 'k9Zp');".repeat(300);
     assert_eq!(script_verdict(hidden.as_bytes(), ".js").as_deref(), Some(SCRIPT_VERDICT));
     assert_eq!(script_verdict(hidden.as_bytes(), ".vbs"), None);
+    assert_eq!(include_bytes!("py_model.bin").len(), 8 + SCRIPT_DIM as usize);
+    assert_eq!(script_verdict(include_bytes!("../../tools/model/train_script.py"), ".py"), None);
     assert_eq!(script_verdict(b"eval(x)", ".js"), None); // too short to judge
     let wide: Vec<u8> = page.iter().flat_map(|&b| [b, 0]).collect();
     assert_eq!(script_features(&wide), script_features(page)); // UTF-16 reads the same

@@ -1,16 +1,17 @@
-"""Trains Spinykit's model for Java programs from feature files (numbers only) and writes jar_model.bin.
-Malware from before `split day` trains it, later malware measures it. Every clean .jar is also judged by a model that
+"""Trains Spinykit's model for Java programs (jar) or Python scripts (py), which have too few samples for a separate tuning
+part, from feature files (numbers only), and writes <kind>_model.bin.
+Malware from before `split day` trains it, later malware measures it. Every clean file is also judged by a model that
 never saw its package (8 rounds): the limit has to lie above all of those scores. The shipped model learns from all clean files.
-The scratch dir holds jar_malware.tsv (day MM-DD, name, features) and jar_clean.tsv (path, features); the features are what the
-test `jar_features_out` prints.
-usage: python -P train_jar.py <scratch dir> <out jar_model.bin> <split day, MM-DD> [limit, default 1]"""
+The scratch dir holds <kind>_malware.tsv (day MM-DD, name, features) and <kind>_clean.tsv (path, features); the features are
+what the tests `jar_features_out` and `script_features_out` print.
+usage: python -P train_rounds.py <scratch dir> <jar|py> <out .bin> <split day, MM-DD> [limit, default 1]"""
 import hashlib, os, re, sys
 import numpy as np
 from scipy.sparse import csr_matrix
 from sklearn.linear_model import LogisticRegression
 
-S, OUT, SPLIT = sys.argv[1:4]
-LIMIT = float(sys.argv[4]) if len(sys.argv) > 4 else 1.0
+S, KIND, OUT, SPLIT = sys.argv[1:5]
+LIMIT = float(sys.argv[5]) if len(sys.argv) > 5 else 1.0
 DIM = 1 << 18
 
 
@@ -18,16 +19,22 @@ def numbers(text):
     return np.array(text.split(","), dtype=np.int32)
 
 
-def package(path):  # gson-2.11.0.jar and gson-2.8.9.jar are one package
-    return hashlib.md5(re.split(r"[-_]?\d", os.path.basename(path).lower())[0].encode()).digest()[0]
+def package(path):
+    path = path.lower().replace("\\", "/")
+    if KIND == "jar":  # gson-2.11.0.jar and gson-2.8.9.jar are one package
+        name = re.split(r"[-_]?\d", os.path.basename(path))[0]
+    else:  # a library in site-packages or in Python itself, else the first folders
+        found = re.search(r"/(?:site-packages|dist-packages|lib/python[\d.]*|python[\d.]*/lib)/(?!site-packages)([^/]+)", path)
+        name = found[1].removesuffix(".py") if found else "/".join(path.split("/")[:6])
+    return hashlib.md5(name.encode()).digest()[0]
 
 
 def lines(name):
     return (l.rstrip("\n").split("\t") for l in open(os.path.join(S, name), encoding="utf-8", errors="replace"))
 
 
-mal = list({n: (d, n, numbers(f)) for d, n, f in lines("jar_malware.tsv")}.values())
-clean = list({f: (package(p), p, numbers(f)) for p, f in lines("jar_clean.tsv") if f}.values())
+mal = list({n: (d, n, numbers(f)) for d, n, f in lines(KIND + "_malware.tsv")}.values())
+clean = list({f: (package(p), p, numbers(f)) for p, f in lines(KIND + "_clean.tsv") if f}.values())
 
 
 def matrix(rows):
