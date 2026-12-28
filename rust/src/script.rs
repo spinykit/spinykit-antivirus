@@ -289,7 +289,7 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         sum.strip_prefix('-').unwrap_or(sum).split_once(['+', '-'])
             .is_some_and(|(a, b)| [a, b].iter().all(|n| (1..=6).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit())))
     }).count();
-    generated |= sums >= 30 && (host || !web_type);
+    generated |= sums >= 30 && (host || !web_type) && ext != ".py"; // Python tools number their classes and lines like that
     if ext == ".hta" || (web_type && host) {
         // obfuscator.io's loop that shuffles its table of strings, and payloads in one line of 100 KB
         generated |= (t.contains("while(!![])") && t.contains("parseint(")) 
@@ -309,8 +309,19 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         runs_decoded |= data.len() < 65_536 && ["child_process", "base64"].iter().all(|k| t.contains(k)) && ["gunzip", "inflate", "unzip"].iter().any(|k| t.contains(k))
             && t.lines().any(|l| l.len() >= 4000 && l.len() * 10 >= t.len() * 4);
         generated |= ["child_process", "process.env"].iter().all(|k| t.contains(k)) && t.matches("_0x").count() >= 2000;
-        if host && t.contains("win32_processstartup") {
-            out.push("Suspicious script: Starts a program with a hidden window".to_string());
+        // obfuscator.io without its usual names: its table of strings is put in order by endless parseInt sums
+        generated |= data.len() < 65_536 && t.matches("parseint(").count() >= 60;
+        // every letter written as \u0041
+        let coded = raw.matches("\\u00").count();
+        generated |= coded >= 1000 && coded * 6 * 10 >= raw.len() * 4;
+        // signed like a Windows script, or mostly comments of made-up words, around code that starts something
+        let starts = ["getobject(", "activexobject"].iter().any(|k| t.contains(k));
+        let comments: usize = raw.lines().filter(|l| l.trim_start().starts_with("//") && !l.contains("sourceMappingURL")).map(str::len).sum();
+        generated |= !t.contains("document") && !t.contains("module.exports")
+            && ((t.contains("// sig // begin signature block") && t.contains("getobject("))
+                || (raw.len() > 30_000 && comments * 2 > raw.len() && (starts || t.contains("eval("))));
+        if data.len() < 8192 && ["child_process", "curl", "http", ".exe"].iter().all(|k| t.contains(k)) {
+            out.push("Suspicious script: Downloads and runs code (Node.js)".to_string());
         }
         // a Node.js dropper: fetches a file, saves it and sets up a task that starts it
         if data.len() < 200_000 && ["require(", "child_process", "writefile", "schtasks", "/create"].iter().all(|k| t.contains(k))
@@ -352,7 +363,27 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         && ["xmlhttp", ".exec", ".run", "shellexecute"].iter().any(|k| t.contains(k)) {
         out.push("Suspicious script: Runs something and closes its window".to_string());
     }
+    if (web_type && host || matches!(ext, ".bat" | ".cmd")) && t.contains("win32_processstartup") {
+        out.push("Suspicious script: Starts a program with a hidden window".to_string());
+    }
+    // a short script that fetches a program and starts it
+    if matches!(ext, ".bat" | ".cmd" | ".ps1") && t.len() < 2000 && t.contains("http") && t.contains(".exe")
+        && ((t.contains("curl") && t.lines().any(|l| l.split(['&', ';']).any(|c| c.trim_start().starts_with("start ")))
+                && ["%appdata%", "%temp%", "%localappdata%", "%public%", "$env:"].iter().any(|k| t.contains(k)))
+            || (t.contains("httpwebrequest") && t.contains("getresponsestream"))) {
+        out.push("Suspicious script: Downloads and runs code".to_string());
+    }
+    // a reverse shell: what comes in over the network goes to the command line
+    if ext == ".py" && t.len() < 200_000 && ["socket.socket(", ".connect(", ".recv(", "subprocess", "shell=true", "gethostname"].iter().all(|k| t.contains(k)) {
+        out.push("Suspicious script: Takes commands from another computer".to_string());
+    }
     if ext == ".ps1" {
+        if t.len() < 20_000 && ["downloaddata", "reflection.assembly]::load("].iter().all(|k| t.contains(k)) {
+            out.push("Suspicious script: Loads a downloaded program into memory".to_string());
+        }
+        if t.len() < 20_000 && [".downloadfile(", "start-process", ".exe", "hidden"].iter().all(|k| t.contains(k)) {
+            out.push("Suspicious script: Downloads and runs code".to_string());
+        }
         // a bare network connection whose bytes become a program or a command
         if t.len() < 20_000 && ["tcpclient", "getstream", ".exe"].iter().all(|k| t.contains(k)) && ["memorystream", "getbytes"].iter().any(|k| t.contains(k)) {
             out.push("Suspicious script: Takes commands from another computer".to_string());
