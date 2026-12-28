@@ -454,6 +454,13 @@ pub(crate) fn pe_role(imports: &[String]) -> Option<&'static str> {
         && !["createwindowexw", "createwindowexa", "registerclassexw", "registerclassexa"].iter().any(|f| has(f)) {
         return Some("changes what you copy, without a window");
     }
+    // a short list of harmless questions no real program needs together: a cover for what it looks up while running
+    const COVER: [&str; 14] = ["getmenucheckmarkdimensions", "getkeyboardtype", "getdoubleclicktime", "getcaretblinktime", "getlargepageminimum",
+        "getsystemdefaultuilanguage", "getuserdefaultuilanguage", "getsystemdefaultlangid", "getuserdefaultlangid", "getsystemdefaultlcid",
+        "getcurrentprocessornumber", "getactiveprocessorgroupcount", "getdesktopwindow", "getcapture"];
+    if own <= 30 && COVER.iter().filter(|f| has(f)).count() >= 5 {
+        return Some("hides which Windows functions it uses");
+    }
     // memory, a thread and next to nothing else: starts code it carries as data
     (own <= 6 && has("virtualalloc") && has("createthread") && !has("getprocaddress")).then_some("only loads hidden code into memory")
 }

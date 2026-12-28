@@ -2379,6 +2379,9 @@ fn tiny_programs_are_judged_by_what_they_can_do() {
     assert!(role(&clip).unwrap().contains("copy"));
     assert_eq!(role(&[&clip[..], &["createwindowexw"]].concat()), None); // a clipboard manager has a window
     assert_eq!(role(&clip[1..]), None);
+    let cover = ["getkeyboardtype", "getcaretblinktime", "getlargepageminimum", "getcapture", "getsystemdefaultlangid"];
+    assert!(role(&cover).unwrap().contains("hides"));
+    assert_eq!(role(&cover[1..]), None);
     let load = ["virtualalloc", "createthread", "sleep", "disablethreadlibrarycalls"];
     assert!(role(&load).unwrap().contains("memory"));
     assert_eq!(role(&[&load[..], &["readfile", "writefile", "closehandle"]].concat()), None);
