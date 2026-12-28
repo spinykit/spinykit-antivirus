@@ -781,7 +781,13 @@ fn member_findings(data: &[u8], ext: &str, container: &str, shown: &str, sigs: &
         let fits = |m: &yara_x::Rule| m.metadata().all(|(k, v)| k != "container" || matches!(v, yara_x::MetaValue::String(t) if !ty.is_empty() && t == ty));
         names.extend(r.matching_rules().filter(fits).map(|m| shown_name(&m)));
     }
+    // an installer's plugin DLLs (NSIS's SimpleSC, which manages services) look like malware to the program model
+    let plugin = matches!(container, ".nsis" | ".inno") && data.starts_with(b"MZ") && data.get(0x3C..0x40)
+        .and_then(|b| data.get(u32::from_le_bytes(b.try_into().unwrap()) as usize + 23)).is_some_and(|b| b & 0x20 != 0);
     for n in names {
+        if plugin && n.starts_with(crate::model::VERDICT) {
+            continue;
+        }
         // rules that describe the installer's own parts (NSIS plugins) say nothing about an NSIS installer
         if container == ".nsis" && n.to_lowercase().contains("nsis") || package && n.starts_with("Suspicious script") {
             continue;

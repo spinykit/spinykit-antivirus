@@ -238,7 +238,7 @@ Subject: =?utf-8?B?aGk=?=\r\n\r\ninner\r\n--XX--\r\n"[..]].concat();
         ("py.exe", bundles::tests::pyinstaller_exe(b"print('hello')", &[("mod.util", b"code"), ("app", b"more code")])),
         ("a.asar", bundles::tests::asar_file(&[("main.js", b"console.log(1)"), ("lib/a.js", b"let x = 2")])),
         ("net.exe", bundles::tests::dotnet_exe(&[("App.dll", b"MZ app"), ("App.deps.json", b"{}")])),
-        ("nsis.exe", bundles::tests::nsis_exe(&[b"script", b"MZ payload", b"text"])),
+        ("nsis.exe", bundles::tests::nsis_exe(&[b"script", b"MZ payload", b"text"])), ("lzma.exe", bundles::tests::nsis_lzma()), ("inno.exe", hex::decode(bundles::tests::INNO_67).unwrap()),
         ("cab.bin", cabinet(&[(1, 0, 1), (0, 8 + deflated.len(), 1), (0x1503, 0, 2)], &[(300, 0, 0), (100, 5, 1), (10, 0, 2)],
                           &[block(&deflated, text.len() as u16), block(&text, text.len() as u16)].concat())),
         ("upx.exe", upx_exe(&b"MZ program text \xe8\x01\x02\x03\x04 and more ".repeat(20))),
@@ -249,7 +249,7 @@ Subject: =?utf-8?B?aGk=?=\r\n\r\ninner\r\n--XX--\r\n"[..]].concat();
 fn damaged_files_never_crash_or_hang() {
     for (k, (name, good)) in samples().into_iter().enumerate() {
         let parts = match name { // the samples are real enough to be taken apart, or this would test nothing
-            "py.exe" | "a.asar" | "net.exe" | "nsis.exe" | "cab.bin" => bundles::members(&good).map_or(0, |m| m.1.len()),
+            "py.exe" | "a.asar" | "net.exe" | "nsis.exe" | "lzma.exe" | "inno.exe" | "cab.bin" => bundles::members(&good).map_or(0, |m| m.1.len()),
             "a.eml" => mail::parts(&good).len(),
             "a.doc" | "a.msi" => docs::ole_streams(&good).len(),
             "a.rtf" | "a.html" | "iso.bin" => docs::embedded(&good).1.len(),
