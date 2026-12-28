@@ -666,6 +666,7 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
         }
         hits.extend(timed("script checks", || crate::script::check_with(data, &payloads)));
         hits.extend(crate::script::tricks(data, ext));
+        hits.extend(timed("script model", || crate::model::script_verdict(data, ext)));
         // one YARA pass over all payloads: minified JS has hundreds of strings that merely look like base64
         if !payloads.is_empty() {
             let all = payloads.join(&b"\n"[..]);
@@ -1443,10 +1444,11 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
     // the publisher's own code (Office's signed vNextDiag.ps1 decodes Base64)
     // (and the same runtimes cached signed in C:\Windows\Installer's $PatchCache$)
     // the trained model judges unknown programs: a valid signature (on the file or its package) outranks it
-    let drop = |f: &Finding| (f.path != shown && f.name.starts_with("ClamAV: PUA.")) || f.name.starts_with(crate::model::VERDICT)
+    let trained = |f: &Finding| f.name.starts_with(crate::model::VERDICT) || f.name.starts_with(crate::model::SCRIPT_VERDICT);
+    let drop = |f: &Finding| (f.path != shown && f.name.starts_with("ClamAV: PUA.")) || trained(f)
         || (f.path == shown && list_kind == "suspicious" && (f.name.starts_with("Suspicious ") || f.name.starts_with("ClamAV: PUA.")));
     // admin-installed programs (Program Files, Windows) include unsigned uninstallers the model mistakes for droppers
-    found.retain(|f| !(list_kind == "suspicious" && f.name.starts_with(crate::model::VERDICT)));
+    found.retain(|f| !(list_kind == "suspicious" && trained(f)));
     if depth == 0 && found.iter().any(drop) && (sys::is_signed(path) || sys::in_catalog(path)) {
         found.retain(|f| !drop(f));
     }

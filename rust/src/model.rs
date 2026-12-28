@@ -79,6 +79,72 @@ pub(crate) fn features_of(data: &[u8], sections: &[Section]) -> Vec<u32> {
     out
 }
 
+pub const SCRIPT_DIM: u32 = 1 << 18;
+
+/// Active feature indices of a script (sorted, no repeats): its words and how often they repeat, the pattern of its
+/// punctuation, and its shape. The name and the type of the file are left out on purpose.
+pub fn script_features(data: &[u8]) -> Vec<u32> {
+    let text: Vec<u8> = data.iter().filter(|&&b| b != 0).map(u8::to_ascii_lowercase).collect(); // no zeros: UTF-16 reads as text
+    let mut t: Vec<String> = vec![];
+    let share = |f: &dyn Fn(&u8) -> bool| text.iter().filter(|b| f(b)).count() * 20 / text.len().max(1);
+    let longest = text.split(|&b| b == b'\n').map(<[u8]>::len).max().unwrap_or(0);
+    t.push(format!("size:{}", log2_bin(text.len())));
+    t.push(format!("lines:{}", log2_bin(text.iter().filter(|&&b| b == b'\n').count())));
+    t.push(format!("longest:{}", log2_bin(longest)));
+    t.push(format!("longshare:{}", longest * 10 / text.len().max(1)));
+    t.push(format!("digits:{}", share(&u8::is_ascii_digit)));
+    t.push(format!("space:{}", share(&u8::is_ascii_whitespace)));
+    t.push(format!("punct:{}", share(&u8::is_ascii_punctuation)));
+    t.push(format!("high:{}", share(&|b| *b >= 0x80)));
+    t.push(format!("entropy:{}", (entropy(&text) * 4.0) as u32));
+    // a padded script hides its code at one of the ends
+    let ends = if text.len() > 640 << 10 { [&text[..512 << 10], &text[text.len() - (128 << 10)..]] } else { [&text[..], &[]] };
+    let mut words = std::collections::HashMap::<String, usize>::new();
+    let mut grams = std::collections::HashSet::<[u8; 4]>::new();
+    for part in ends {
+        for w in part.split(|b| !b.is_ascii_alphanumeric() && *b != b'_' && *b != b'$').filter(|w| w.len() >= 2) {
+            let mut word = String::new();
+            for &b in w.iter().take(25) {
+                let c = if b.is_ascii_digit() { '0' } else { b as char };
+                if c != '0' || !word.ends_with('0') { word.push(c); }
+            }
+            if word.starts_with("_0x") { word.truncate(3); }
+            if w.len() > 24 { word = format!("long{}", log2_bin(w.len())); }
+            *words.entry(word).or_default() += 1;
+        }
+        // letters, digits, spaces and other alphabets each count as one sign, however many stand together
+        let mut signs: Vec<u8> = part.iter().map(|&b| match b {
+            b'a'..=b'z' | b'_' | b'$' => b'a', b'0'..=b'9' => b'0', b'\n' => b'\n', 0..=32 => b' ', 128.. => b'~', _ => b,
+        }).collect();
+        signs.dedup_by(|a, b| a == b && matches!(*a, b'a' | b'0' | b' ' | b'~'));
+        grams.extend(signs.windows(4).map(|w| [w[0], w[1], w[2], w[3]]));
+    }
+    t.extend(words.iter().flat_map(|(w, n)| [format!("word:{w}"), format!("count:{w}:{}", log2_bin(*n))]));
+    let grams = grams.iter().map(|g| fnv(fnv(0x811c_9dc5, b"signs:".iter().copied()), g.iter().copied()) % SCRIPT_DIM);
+    let mut out: Vec<u32> = t.iter().map(|x| fnv(0x811c_9dc5, x.bytes()) % SCRIPT_DIM).chain(grams).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+pub const SCRIPT_VERDICT: &str = "Suspicious script: looks like malware to the trained model";
+
+/// The trained model's word on a JavaScript or PowerShell file; other script types had too few clean examples to learn
+/// from. script_model.bin (made by tools/model/train_script.py) holds one model for each of the two: bias and scale as f32,
+/// then one signed byte per feature.
+pub fn script_verdict(data: &[u8], ext: &str) -> Option<String> {
+    const BOTH: &[u8] = include_bytes!("script_model.bin");
+    if !matches!(ext, ".js" | ".jse" | ".ps1") || !(200..4 << 20).contains(&data.len()) {
+        return None;
+    }
+    let (js, ps1) = BOTH.split_at(BOTH.len() / 2);
+    let m = if ext == ".ps1" { ps1 } else { js };
+    let num = |o: usize| f32::from_le_bytes(m[o..o + 4].try_into().unwrap());
+    let found = script_features(data);
+    let sum: i32 = found.iter().map(|&i| m[8 + i as usize] as i8 as i32).sum();
+    (num(0) + num(4) * sum as f32 / (found.len() as f32).sqrt() > 0.0).then(|| SCRIPT_VERDICT.to_string())
+}
+
 /// Weights in pe_model.txt: first line the bias and the reporting threshold, then "index weight" lines.
 struct Model {
     bias: f32,
@@ -135,6 +201,19 @@ fn model_loads_and_passes_an_unsigned_clean_program() {
     let s = score(&data, &pe_sections(&data)).expect("model loads");
     assert!(s < model().unwrap().threshold, "score {s}");
     assert!(score(b"not a program", &[]).is_none());
+}
+
+#[test]
+fn the_script_model_tells_a_loader_from_a_library() {
+    assert_eq!(include_bytes!("script_model.bin").len(), 2 * (8 + SCRIPT_DIM as usize));
+    let page = include_bytes!("../../ui.html");
+    assert_eq!(script_verdict(page, ".js"), None);
+    let hidden = "var _0xab12 = _0xcd34(0x1f, 'k9Zp');".repeat(300);
+    assert_eq!(script_verdict(hidden.as_bytes(), ".js").as_deref(), Some(SCRIPT_VERDICT));
+    assert_eq!(script_verdict(hidden.as_bytes(), ".vbs"), None);
+    assert_eq!(script_verdict(b"eval(x)", ".js"), None); // too short to judge
+    let wide: Vec<u8> = page.iter().flat_map(|&b| [b, 0]).collect();
+    assert_eq!(script_features(&wide), script_features(page)); // UTF-16 reads the same
 }
 
 #[test]

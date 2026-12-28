@@ -2181,6 +2181,37 @@ fn features_from_stdin() {
     }
 }
 
+/// Script model training input. Scripts piped in like `malware_from_stdin` (kept in memory), or, with SPINY_LIST, the
+/// files named in that list. Prints what the rules say without the hash list, and the feature numbers; never the text.
+#[test]
+#[ignore]
+fn script_features_out() {
+    use std::io::Read;
+    if let Ok(list) = std::env::var("SPINY_LIST") {
+        for p in std::fs::read_to_string(list).unwrap().lines() {
+            let Ok(data) = std::fs::read(p) else { continue };
+            println!("FEAT\t{p}\t{}\t{}", crate::script::tricks(&data, &engine::ext_of(p)).len(), crate::model::script_features(&data).iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+        }
+        return;
+    }
+    engine::NO_DISK.store(true, std::sync::atomic::Ordering::Relaxed);
+    let s = update::load_sigs(&store::data_dir(), true);
+    let mut sc = engine::Scanners::new(&s);
+    let mut input = std::io::stdin().lock();
+    let mut frame = || -> Option<Vec<u8>> {
+        let mut len = [0u8; 4];
+        input.read_exact(&mut len).ok()?;
+        let mut b = vec![0u8; u32::from_le_bytes(len) as usize];
+        input.read_exact(&mut b).ok()?;
+        Some(b)
+    };
+    while let (Some(name), Some(data)) = (frame(), frame()) {
+        let name = String::from_utf8_lossy(&name).into_owned();
+        let rules = engine::check_bytes(&data, &name, &s, &mut sc).iter().filter(|f| !f.name.contains("Known malware") && !f.name.contains("abuse.ch")).count();
+        println!("FEAT\t{name}\t{rules}\t{}", crate::model::script_features(&data).iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+    }
+}
+
 /// Checks the UPX unpacker against the real tool: SPINY_UPX holds pairs `name.packed.exe` + `name.orig.exe` (`upx -d`
 /// output). Each section of the original must sit at its RVA in what we unpack (.rsrc and .reloc are rebuilt by UPX).
 #[test]
@@ -2326,7 +2357,7 @@ fn script_tricks_on_dirs() {
             let Ok(data) = std::fs::read(e.path()) else { continue };
             n += 1;
             let own = if ext == ".py" && data.len() <= 4 << 20 { crate::script::check(&data) } else if (ext.contains("js") || ext.contains("ts")) && data.len() < 200_000 { crate::script::injected(&data) } else { vec![] };
-            for h in crate::script::tricks(&data, &ext).into_iter().chain(own) {
+            for h in crate::script::tricks(&data, &ext).into_iter().chain(crate::model::script_verdict(&data, &ext)).chain(own) {
                 println!("HIT {h} {}", e.path().display());
             }
         }
@@ -2560,7 +2591,8 @@ fn self_unpacking_node_scripts_and_spying_extensions_are_flagged() {
     let on_disk = |manifest: &str| {
         std::fs::write(dir.join("manifest.json"), manifest).unwrap();
         let (_, found) = engine::check_file(&js, &s, &mut engine::Scanners::new(&s), None, false, &HashSet::new(), 0).unwrap();
-        found.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
+        // made-up hidden code also looks odd to the trained model; this test is about the extension's rights
+        found.iter().map(|f| f.name.clone()).filter(|n| n != crate::model::SCRIPT_VERDICT).collect::<Vec<_>>()
     };
     let (spy, plain) = (on_disk(all), on_disk("{}"));
     std::fs::remove_dir_all(&dir).unwrap();
