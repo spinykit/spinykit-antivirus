@@ -2375,6 +2375,24 @@ fn hidden_and_node_scripts_are_flagged() {
     assert!(hit(stealer(2000).as_bytes(), ".js", made) && !hit(stealer(100).as_bytes(), ".js", made));
     let shell = "$c = New-Object Net.Sockets.TCPClient('h', 1); $s = $c.GetStream(); [Text.Encoding]::ASCII.GetBytes($r); cmd.exe";
     assert!(hit(shell.as_bytes(), ".ps1", "commands from another") && !hit(shell.replace(".GetStream()", "").as_bytes(), ".ps1", "commands from another"));
+    let line = |code: &str| format!("var q='{}';{code}", "k9Zp".repeat(1200));
+    for code in ["eval(atob(q))", "while(!![]){parseInt(q)}", "eval(String.fromCharCode(q))"] {
+        assert!(hit(line(code).as_bytes(), ".js", runs), "{code}");
+        assert!(!hit(line(&format!("{code};module.exports=q")).as_bytes(), ".js", runs) && !hit(code.as_bytes(), ".js", runs));
+    }
+    assert!(!hit(line(&"function f(){eval(String.fromCharCode(q))}".repeat(9)).as_bytes(), ".js", runs)); // a library
+    let escaped = |n: usize| format!("eval(q.charCodeAt(0));require('os');q='{}'", "\\x41\\u0042".repeat(n));
+    assert!(hit(escaped(400).as_bytes(), ".js", made) && !hit(escaped(200).as_bytes(), ".js", made));
+    assert!(hit(b"WScript.Shell; powershell -NoP -WindowStyle Hidden x", ".js", "hidden window"));
+    let cut = |n: usize| format!("CreateObject(x)\n{}", format!("{}\n", "k9Zp".repeat(12)).repeat(n));
+    assert!(hit(cut(300).as_bytes(), ".hta", runs) && !hit(cut(100).as_bytes(), ".hta", runs));
+    let wide = format!("{}\n", "a+$b".repeat(100)).repeat(40);
+    assert!(hit(wide.as_bytes(), ".ps1", runs) && !hit(format!("Get-Date\n# SIG # Begin signature block\n{wide}").as_bytes(), ".ps1", runs));
+    assert!(hit(b"@echo off\r\nstart C:\\Users\\Public\\a.exe", ".bat", "Public folder") && !hit(b"start C:\\Tools\\a.exe", ".bat", "Public folder"));
+    assert!(hit(b"powershell $a[$i] -bxor 7", ".bat", runs) && !hit(b"powershell Get-Date", ".bat", runs));
+    assert!(hit(b"$k -bxor 3; $b=[Convert]::x; GetBytes($s); [Reflection.Assembly]::Load($b)", ".ps1", runs));
+    assert!(hit(b"[char]65; $t.GetMethod('Main').Invoke(0,0); $w.DownloadString($u)", ".ps1", runs));
+    assert!(hit(b"Win32_Process C:\\Users\\Public\\a.exe : f.DeleteFile p", ".vbs", "deletes its traces"));
     assert_eq!(crate::script::check(b"$b = $w.DownloadData($u); [Reflection.Assembly]::Load($b)"), ["Suspicious script: Loads a downloaded program into memory"]);
 }
 

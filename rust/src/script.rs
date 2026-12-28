@@ -281,7 +281,7 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
     }
     let mut out = vec![];
     // Windows Script Host code, not a web page's: only it reaches the shell and the disk
-    let host = ["wscript.", "scripting.filesystemobject", "winmgmts:", "expandenvironmentstrings"].iter().any(|k| t.contains(k));
+    let host = ["wscript.", "wscript[", "scripting.filesystemobject", "winmgmts:", "expandenvironmentstrings"].iter().any(|k| t.contains(k));
     let web_type = matches!(ext, ".js" | ".jse");
     // (1806-1747),(-5444+5583),...: numbers written as sums to hide a payload
     let sums = t.split('(').filter(|p| {
@@ -323,6 +323,20 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         if host && ["expandenvironmentstrings", "createtextfile", "copyfile", ".run"].iter().all(|k| t.contains(k)) {
             out.push("Suspicious script: Copies itself and starts programs".to_string());
         }
+        // the whole file is one line that unpacks and runs itself, and nothing in it belongs to a web page or a module
+        let long = t.lines().map(str::len).max().unwrap_or(0);
+        let all = |words: &[&str]| words.iter().all(|k| t.contains(k));
+        if long * 10 >= t.len() * 9 && t.len() > 4000 {
+            let bare = !["exports", "document", "window", "define(", "export ", "import "].iter().any(|k| t.contains(k));
+            let few = t.matches("function").count() <= 5; // a library (zlib.js) has many
+            runs_decoded |= bare && ((few && all(&["eval(", "fromcharcode"])) || (data.len() < 65_536 && ((few && all(&["eval(", "atob("])) || all(&["while(!![])", "parseint("]))));
+            generated |= data.len() < 65_536 && all(&["eval(", "require(", "charcodeat"]) && raw.matches("\\x").count() + raw.matches("\\u").count() >= 500;
+        }
+        // a Windows script swollen with junk around the code it decodes, or carrying a whole program as text
+        runs_decoded |= host && ((data.len() > 200_000 && t.matches("function").count() < 100 && all(&["eval(", "fromcharcode", "charcodeat"])) || (long > 100_000 && all(&["activexobject", "nodetypedvalue"])));
+        if host && all(&["-windowstyle", "hidden", "-nop"]) {
+            out.push("Suspicious script: Starts a program with a hidden window".to_string());
+        }
         // every letter written as \u0041
         let coded = raw.matches("\\u00").count();
         generated |= coded >= 1000 && coded * 6 * 10 >= raw.len() * 4;
@@ -352,6 +366,14 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
             name > 0 && list.and_then(|l| l.first()).is_some_and(u8::is_ascii_digit)
         });
     }
+    // a payload cut into hundreds of lines of exactly the same length
+    let even = |code: &str, at_least: usize, width: usize| {
+        let mut count = std::collections::HashMap::<usize, usize>::new();
+        let lines = code.lines().map(|l| l.trim().len()).filter(|&n| n > 0).map(|n| *count.entry(n).and_modify(|c| *c += 1).or_insert(1)).count();
+        count.iter().any(|(&n, &c)| n >= width && c >= at_least && c * 10 >= lines * 8)
+    };
+    runs_decoded |= (matches!(ext, ".hta" | ".vbs" | ".vbe") || (web_type && host)) && ["createobject(", "activexobject("].iter().any(|k| t.contains(k)) && even(&t, 200, 40);
+    runs_decoded |= ext == ".ps1" && even(raw.split("# SIG # Begin").next().unwrap_or(""), 30, 200);
     let shell_script = matches!(ext, ".vbs" | ".vbe" | ".wsf" | ".js" | ".jse") && t.contains("wscript.shell") && [".run", ".exec"].iter().any(|k| t.contains(k));
     // the hidden program or script as one endless text without a space, most of the file (an .msi's string table has spaces)
     let longest = t.split(|c: char| c == '"' || c.is_whitespace()).map(str::len).max().unwrap_or(0);
@@ -382,6 +404,14 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         || (t.len() < 4000 && ["currentversion\\run", "msiexec", "http"].iter().all(|k| t.contains(k)))) {
         out.push("Suspicious script: Sets up code that runs later".to_string());
     }
+    // PowerShell that decrypts something, started from a batch file
+    runs_decoded |= matches!(ext, ".bat" | ".cmd") && t.contains("powershell") && t.contains("-bxor");
+    if matches!(ext, ".bat" | ".cmd") && t.len() < 600 && t.contains("\\users\\public\\") && t.contains(".exe") {
+        out.push("Suspicious script: Starts a program from the Public folder".to_string());
+    }
+    if ext == ".vbs" && t.len() < 5000 && ["win32_process", "\\users\\public", ".deletefile"].iter().all(|k| t.contains(k)) {
+        out.push("Suspicious script: Starts a program and deletes its traces".to_string());
+    }
     if matches!(ext, ".vbs" | ".vbe") && t.len() < 20_000 && ["xmlhttp", "powershell", "bypass", ".run"].iter().all(|k| t.contains(k)) {
         out.push("Suspicious script: Downloads and runs code".to_string());
     }
@@ -404,6 +434,9 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
             out.push("Suspicious script: Downloads and runs code".to_string());
         }
         runs_decoded |= t.len() < 50_000 && ["downloaddata", "-bxor", "invoke("].iter().all(|k| t.contains(k));
+        // decrypts a program and starts it in memory, by .NET or by Windows' own functions
+        runs_decoded |= ["add-type", "dllimport", "virtualalloc", "-bxor"].iter().all(|k| t.contains(k)) || ["::load(", "getbytes", "-bxor"].iter().all(|k| t.contains(k));
+        runs_decoded |= t.len() < 20_000 && ["getmethod(", "invoke(", "[char]"].iter().all(|k| t.contains(k)) && ["::load(", "downloadstring"].iter().any(|k| t.contains(k));
         // a bare network connection whose bytes become a program or a command
         if t.len() < 20_000 && ["tcpclient", "getstream", ".exe"].iter().all(|k| t.contains(k)) && ["memorystream", "getbytes"].iter().any(|k| t.contains(k)) {
             out.push("Suspicious script: Takes commands from another computer".to_string());
