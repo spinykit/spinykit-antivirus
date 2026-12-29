@@ -226,11 +226,63 @@ impl Jar {
         out
     }
 
-    /// The trained model's word on the whole program. jar_model.bin is made by tools/model/train_rounds.py.
-    pub fn verdict(self, files: usize) -> Option<String> {
-        const M: &[u8] = include_bytes!("jar_model.bin");
-        (self.classes > 0 && weigh(M, &self.features(files)) > 0.0).then(|| JAR_VERDICT.to_string())
+    /// The trained model's score for the program. jar_model.bin is made by tools/model/train_rounds.py.
+    fn score(self, files: usize) -> f32 {
+        weigh(include_bytes!("jar_model.bin"), &self.features(files))
     }
+}
+
+/// Packages that Java programs commonly carry along.
+const JAVA_LIBRARIES: &[&str] = &[
+    "android", "androidx", "antlr", "ch/qos", "club/minnced", "com/eclipsesource", "com/esotericsoftware", "com/fasterxml",
+    "com/formdev", "com/github", "com/google", "com/ibm", "com/intellij", "com/mysql", "com/squareup", "com/sun",
+    "com/thoughtworks", "com/typesafe", "com/zaxxer", "de/javasoft", "dev/failsafe", "edu/umd", "gnu", "google", "groovy",
+    "groovyjarjarantlr4", "io/github", "io/grpc", "io/ktor", "io/netty", "io/reactivex", "it/unimi", "jakarta", "java",
+    "javax", "junit", "kotlin", "kotlinx", "microsoft", "mozilla", "net/bytebuddy", "net/dv8tion", "net/java", "net/jpountz",
+    "net/kyori", "net/querz", "nonapi", "okhttp3", "okio", "oracle", "org/apache", "org/bouncycastle",
+    "org/checkerframework", "org/codehaus", "org/conscrypt", "org/eclipse", "org/hamcrest", "org/intellij",
+    "org/java_websocket", "org/jetbrains", "org/jnativehook", "org/joml", "org/json", "org/junit", "org/lwjgl",
+    "org/objectweb", "org/ow2", "org/reactivestreams", "org/slf4j", "org/spongepowered", "org/sqlite", "org/w3c", "org/xml",
+    "org/yaml", "oshi", "reactor", "scala", "sun", "tomp2p", "waffle",
+];
+
+fn java_library(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let mut cuts = name.match_indices('/').take(2).map(|(i, _)| &name[..i]);
+    cuts.any(|p| JAVA_LIBRARIES.contains(&p))
+}
+
+/// A Java program as a whole, and without the libraries: malware hides a few classes among thousands of harmless ones.
+#[derive(Default)]
+pub struct Java { all: Jar, own: Jar, own_files: usize }
+
+impl Java {
+    pub fn add(&mut self, name: &str, data: &[u8]) {
+        self.all.add(name, data);
+        if !java_library(name) {
+            self.own_files += 1;
+            self.own.add(name, data);
+        }
+    }
+
+    /// The trained model's word on it; `files`: how many members the archive lists.
+    pub fn verdict(self, files: usize) -> Option<String> {
+        let mostly_libraries = self.own_files * 2 < self.all.members && self.own.classes >= 3;
+        // clean programs' own code, judged by a model that never saw them, scores -4.3 at most (68 programs)
+        let bad = self.all.classes > 0 && self.all.score(files) > 0.0 || mostly_libraries && self.own.score(self.own_files) > -1.0;
+        bad.then(|| JAR_VERDICT.to_string())
+    }
+}
+
+#[test]
+fn a_java_programs_own_code_is_told_from_its_libraries() {
+    assert!(["kotlin/text/Regex.class", "org/apache/http/A.class", "COM/Google/gson/Gson.class"].iter().all(|n| java_library(n)));
+    assert!(!["com/example/Main.class", "a.class", "org/apachex/A.class", "META-INF/MANIFEST.MF"].iter().any(|n| java_library(n)));
+    let mut java = Java::default();
+    (0..10).for_each(|i| java.add(&format!("kotlin/A{i}.class"), b"\xca\xfe\xba\xbe\0\0\0\x34\0\x01"));
+    java.add("com/example/Main.class", b"\xca\xfe\xba\xbe\0\0\0\x34\0\x01");
+    assert_eq!((java.all.classes, java.own.classes, java.own_files), (11, 1, 1));
+    assert_eq!(java.verdict(11), None);
 }
 
 /// A model file's score: bias and scale as f32, then one signed byte per feature. Above 0 is malware.

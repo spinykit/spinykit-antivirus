@@ -987,7 +987,7 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
     let modded = z.file_names().flatten().any(|n| ["fabric.mod.json", "META-INF/mods.toml", "mcmod.info"].contains(&n.as_ref()));
     let (mut blob, mut runs) = (false, false);
     // Java trojans: a few loader classes that decrypt one big unreadable file and run it as code
-    let mut java = crate::model::Jar::default();
+    let mut java = crate::model::Java::default();
     let (mut total, mut sealed, mut hollow, mut decrypts, mut loads) = (0, 0, 0, false, false);
     for i in 0..z.len() {
         if z.by_index_raw(i).is_ok_and(|m| m.encrypted()) {
