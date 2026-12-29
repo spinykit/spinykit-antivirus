@@ -18,6 +18,7 @@ use crate::store::data_dir;
 use crate::sys;
 
 pub const MAX_BYTES: u64 = 64 << 20; // YARA and archive members above this size are skipped
+const MAX_DISK: u64 = 4 << 30; // a virtual disk is mapped and only its lists and small files are read; bigger ones are virtual machines
 const ARCHIVE_BUDGET: u64 = 256 << 20; // max bytes unpacked per scanned file, nested archives included (zip-bomb guard)
 const MAX_DEPTH: u32 = 3; // archives inside archives are opened this deep
 
@@ -29,8 +30,8 @@ const ARCHIVE_EXT: &[&str] = &[".zip", ".jar", ".apk"];
 const OFFICE_X: &[&str] = &[".docx", ".docm", ".xlsx", ".xlsm", ".xlsb", ".pptx", ".pptm", ".dotm", ".xltm"];
 // opened in memory by scan_bytes: appended archives, PDF/OneNote attachments, OLE2 streams
 const CONTAINERS: &[&str] = &[".exe", ".pdf", ".one", ".doc", ".dot", ".xls", ".xlt", ".ppt", ".pps", ".pot", ".msi", ".msp", ".msg", ".pub", ".vsd",
-                            ".rtf", ".html", ".htm", ".svg", ".asar"];
-// bsdtar 3.8 (System32 tar.exe) reads all of these; .img is usually an ISO. It can't read .vhd, .msi or .arj.
+                            ".rtf", ".html", ".htm", ".svg", ".asar", ".vhd", ".vhdx"];
+// bsdtar 3.8 (System32 tar.exe) reads all of these; .img is usually an ISO. It can't read .msi or .arj.
 const PACKED_EXT: &[&str] = &[".rar", ".7z", ".zipx", ".iso", ".img", ".cab", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".tbz2", ".txz",
                               ".zst", ".tzst", ".cpio", ".xar", ".lzh", ".lha", ".z"];
 // YARA only runs on types that can carry code; skipping photos/videos makes the first scan several times faster
@@ -1054,6 +1055,9 @@ fn scan_bytes(data: &[u8], ext: &str, shown: &str, sigs: &Sigs, scanner: &mut Sc
         if container == ".inno" {
             found.extend(crate::bundles::inno_lure(&files).map(|m| finding("suspicious", m, shown)));
         }
+        if container == ".vhd" && crate::disk::sideload_kit(&files) {
+            found.push(finding("suspicious", "Suspicious disk image: made to run a program with a planted DLL", shown));
+        }
         for (name, bytes) in files {
             if !take(bytes.len() as u64) {
                 break;
@@ -1670,8 +1674,9 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
                     let single = if SINGLE.contains(&kind) { File::open(path).ok().and_then(|f| scan_single(f, kind, &shown, sigs, scanner, depth)) } else { None };
                     single.or_else(|| Some(scan_packed(File::open(path).ok()?, kind, &shown, sigs, scanner, depth))).unwrap_or_default()
                 });
-            } else if (CONTAINERS.contains(&ext.as_str()) || crate::mail::MAIL_EXT.contains(&ext.as_str())) && entry.size <= MAX_BYTES {
-                if let Ok(map) = File::open(path).and_then(|f| view(&f, sys::can_vanish(path))) {
+            } else if (CONTAINERS.contains(&ext.as_str()) || crate::mail::MAIL_EXT.contains(&ext.as_str())) && entry.size <= if ext.starts_with(".vhd") { MAX_DISK } else { MAX_BYTES } {
+                let map = File::open(path).and_then(|f| view(&f, sys::can_vanish(path)));
+                if let Some(map) = map.ok().filter(|m| m.len() as u64 <= MAX_BYTES || crate::disk::is_disk(m)) {
                     inner = timed("file: archive members", || scan_bytes(&map, &ext, &shown, sigs, scanner, depth));
                 }
             }

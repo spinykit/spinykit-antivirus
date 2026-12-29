@@ -27,7 +27,7 @@ Spinykit runs next to Microsoft Defender and does not replace it: leave Defender
 - ✅ **Trained models** that judge Windows programs, JavaScript, PowerShell, Python and Java files no signature knows yet
 - ✅ **Ransomware decoys**: hidden documents that raise an alarm when something changes them, and stop the program if it is unsigned and can be identified
 - ✅ **Malicious downloads** recognised by where they came from (URLhaus)
-- ✅ **Archives and installers** opened in memory: zip, rar, 7z, cab, tar, iso, self-extractors, UPX, NSIS, PyInstaller, .NET bundles
+- ✅ **Archives and installers** opened in memory: zip, rar, 7z, cab, tar, iso, vhd, self-extractors, UPX, NSIS, PyInstaller, .NET bundles
 - ✅ **Right-click scan** of any file or folder in Explorer
 - ✅ **Quarantine** that locks threats away and can restore them
 - ✅ **New signatures every day**, ready-made and signed: Spinykit tells you, you choose when to download them, and anything not signed by us is refused

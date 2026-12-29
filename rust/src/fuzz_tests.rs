@@ -215,7 +215,8 @@ attachment; filename*=utf-8''a%20b.zip\r\nContent-Transfer-Encoding: base64\r\n\
 Subject: =?utf-8?B?aGk=?=\r\n\r\ninner\r\n--XX--\r\n"[..]].concat();
     let vbs = b"Dim TempTarget4049, B\r\nx = x & \"a\"\r\nSet o = CreateObject(decode(\"zz\"))\r\nMsgBox Chr(72+1) & StrReverse(\"olleh\")\r\n";
     let deflated = { let d = bundles::tests::deflate(&text); [&b"CK"[..], &d].concat() };
-    vec![
+    let mut disks = crate::disk::tests::images("run.bat", script);
+    let mut all = vec![
         ("a.zip", zip(&[("readme.txt", &text), ("in.zip", &zip(&[("a.bat", script)]))])),
         ("a.docm", zip(&[("word/document.xml", b"<w/>"), ("word/_rels/document.xml.rels", b"<Relationship Type=\"x/oleObject\" Target=\"http://x.example/a\" TargetMode=\"External\"/>"),
                          ("word/vbaProject.bin", &docs::tests::cfb(&[("Module1", b"Attribute VB_Name")])), ("word/embeddings/a.bin", &text), ("word/a.xml", b"{\\rtf1 hello}")])),
@@ -242,7 +243,9 @@ Subject: =?utf-8?B?aGk=?=\r\n\r\ninner\r\n--XX--\r\n"[..]].concat();
         ("cab.bin", cabinet(&[(1, 0, 1), (0, 8 + deflated.len(), 1), (0x1503, 0, 2)], &[(300, 0, 0), (100, 5, 1), (10, 0, 2)],
                           &[block(&deflated, text.len() as u16), block(&text, text.len() as u16)].concat())),
         ("upx.exe", upx_exe(&b"MZ program text \xe8\x01\x02\x03\x04 and more ".repeat(20))),
-    ]
+    ];
+    all.append(&mut disks);
+    all
 }
 
 #[test]
@@ -252,7 +255,7 @@ fn damaged_files_never_crash_or_hang() {
             "py.exe" | "a.asar" | "net.exe" | "nsis.exe" | "lzma.exe" | "inno.exe" | "cab.bin" => bundles::members(&good).map_or(0, |m| m.1.len()),
             "a.eml" => mail::parts(&good).len(),
             "a.doc" | "a.msi" => docs::ole_streams(&good).len(),
-            "a.rtf" | "a.html" | "iso.bin" => docs::embedded(&good).1.len(),
+            "a.rtf" | "a.html" | "iso.bin" | "ntfs.vhdx" | "fat.vhd" | "exfat.vhd" | "bare.vhd" => docs::embedded(&good).1.len(),
             "upx.exe" => unpack::upx(&good, &engine::pe_sections(&good).iter().map(|s| (s.0.as_str(), s.2, s.4)).collect::<Vec<_>>()).map_or(0, |_| 1),
             _ => 1,
         };

@@ -5,6 +5,7 @@
 
 mod clamyara;
 mod bundles;
+mod disk;
 mod docs;
 mod engine;
 #[cfg(test)]

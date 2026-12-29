@@ -951,6 +951,23 @@ fn single_packed_files_are_opened() {
 }
 
 #[test]
+fn virtual_disks_are_opened() {
+    let d = tmp();
+    for (name, image) in crate::disk::tests::images("bad.bin", BAD) {
+        std::fs::write(d.join(name), &image).unwrap();
+        if name == "bare.vhd" { // above the size limit other files have
+            let disk = image.len() - 512;
+            std::fs::write(d.join("big.vhd"), [&image[..disk], &vec![0; 65 << 20], &image[disk..]].concat()).unwrap();
+            std::fs::write(d.join("in.zip"), zip_bytes(&[(name, &image)])).unwrap();
+        }
+    }
+    std::fs::write(d.join("no.vhd"), vec![b'x'; 65 << 20]).unwrap(); // big, but no disk: not read
+    let paths: Vec<String> = run(&d, &sigs(None), None, &HashSet::new()).into_iter().map(|f| f.2).collect();
+    assert_eq!(paths, ["bare.vhd > docs/bad.bin", "big.vhd > docs/bad.bin", "exfat.vhd > docs/bad.bin", "fat.vhd > docs/bad.bin",
+        "in.zip > bare.vhd > docs/bad.bin", "ntfs.vhdx > docs/bad.bin"]);
+}
+
+#[test]
 fn self_extractors_are_opened() {
     let d = tmp();
     let src = tmp();

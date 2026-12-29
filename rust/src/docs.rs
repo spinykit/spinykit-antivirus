@@ -403,6 +403,8 @@ pub fn embedded(data: &[u8]) -> (&'static str, Vec<(String, Vec<u8>)>) {
         (".one", onenote_files(data))
     } else if data.starts_with(b"{\\rt") {
         (".rtf", rtf_objects(data).0.into_iter().enumerate().filter_map(|(i, o)| ole1(&o, i + 1)).map(|o| (o.1, o.2)).collect())
+    } else if crate::disk::is_disk(data) {
+        (".vhd", crate::disk::files(data))
     } else if is_udf(data) {
         (".udf", udf_files(data))
     } else {
