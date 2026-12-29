@@ -2602,6 +2602,45 @@ fn features_from_dirs() {
 }
 
 #[test]
+fn installer_files_get_their_real_names() {
+    let script = b"var shell = 1;";
+    let cab = crate::fuzz_tests::cabinet(&[(0, 0, 1)], &[(script.len(), 0, 0)], &crate::fuzz_tests::block(script, script.len() as u16)); // its file is called "x"
+    let (mut pool, mut text) = (vec![0u8; 4], vec![]);
+    for s in ["x", "Main", "RUN~1.JS|run me.js"] {
+        pool.extend([s.len() as u8, 0, 1, 0]);
+        text.extend(s.as_bytes());
+    }
+    // File, Component, FileName, FileSize, Version, Language, Attributes, Sequence
+    let row = [&[1u8, 0, 2, 0, 3, 0][..], &(script.len() as u32 | 1 << 31).to_le_bytes(), &[0, 0, 0, 0, 0, 0x80, 1, 0x80]].concat();
+    let named = |table: Vec<u8>| crate::docs::msi_named(vec![("!_StringPool".into(), pool.clone()), ("!_StringData".into(), text.clone()), ("!File".into(), table), ("cab1".into(), cab.clone())]).pop().unwrap();
+    assert_eq!(named(row), ("run me.js".to_string(), script.to_vec()));
+    assert_eq!(named(vec![1, 2, 3]).0, "x"); // a damaged table: still opened
+    assert_eq!(named(vec![]).0, "cab1");
+    // what an installer of these files, with one custom action of this kind, is told to be
+    let lure = |files: &[(&str, u32)], action: u16, hidden: usize| {
+        let (mut pool, mut text) = (vec![0u8; 4], vec![]);
+        for s in files.iter().map(|f| f.0) {
+            pool.extend([s.len() as u8, 0, 1, 0]);
+            text.extend(s.as_bytes());
+        }
+        let refs = |f: &dyn Fn(usize) -> u16| (0..files.len()).flat_map(|i| f(i).to_le_bytes()).collect::<Vec<u8>>();
+        let own = refs(&|i| i as u16 + 1);
+        let sizes: Vec<u8> = files.iter().flat_map(|f| (f.1 | 1 << 31).to_le_bytes()).collect();
+        let (none, set) = (refs(&|_| 0), refs(&|_| 0x8000));
+        let table = [&own[..], &own, &own, &sizes, &none, &none, &set, &set].concat();
+        let action = [&[1u8, 0][..], &(action | 0x8000).to_le_bytes(), &[0; 4]].concat();
+        crate::docs::check_msi(&[("!_StringPool".into(), pool), ("!_StringData".into(), text), ("!File".into(), table), ("!CustomAction".into(), action),
+            ("Binary.data".into(), vec![7; hidden])]).join("; ")
+    };
+    assert!(lure(&[("a.csproj", 900), ("MSBuild.exe", 250_000)], 50, 0).contains("source code"));
+    assert!(lure(&[("run.cmd", 900), ("x.xml", 40_000)], 34, 0).contains("only scripts"));
+    assert!(lure(&[("readme.txt", 900)], 6, 400_000).contains("hidden data"));
+    assert_eq!(lure(&[("run.cmd", 900), ("app.exe", 40_000)], 34, 0), "");
+    assert_eq!(lure(&[("run.cmd", 900), ("x.xml", 40_000)], 51, 0), "");
+    assert_eq!(lure(&[("app.exe", 900_000)], 6, 400_000), "");
+}
+
+#[test]
 fn wrapper_installers_are_flagged() {
     // tables as in a real .msi: a string pool (length, uses), then CustomAction column by column
     let msi = |acts: &[(u16, &str)], extra: &[(&str, &str)]| {

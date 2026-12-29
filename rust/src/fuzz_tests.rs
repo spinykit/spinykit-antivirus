@@ -154,7 +154,7 @@ fn le(v: usize) -> [u8; 4] {
 
 /// A cabinet: (type, data offset, blocks) of each folder, (size, offset, folder) of each file, then `data`, whose
 /// offsets count from its own start.
-fn cabinet(folders: &[(u16, usize, u16)], files: &[(usize, usize, u16)], data: &[u8]) -> Vec<u8> {
+pub(crate) fn cabinet(folders: &[(u16, usize, u16)], files: &[(usize, usize, u16)], data: &[u8]) -> Vec<u8> {
     let files_at = 36 + 8 * folders.len();
     let data_at = files_at + 18 * files.len();
     let mut c = b"MSCF\0\0\0\0".to_vec();
@@ -179,7 +179,7 @@ fn cabinet(folders: &[(u16, usize, u16)], files: &[(usize, usize, u16)], data: &
 }
 
 /// One cabinet data block.
-fn block(raw: &[u8], out: u16) -> Vec<u8> {
+pub(crate) fn block(raw: &[u8], out: u16) -> Vec<u8> {
     [&[0; 4][..], &(raw.len() as u16).to_le_bytes(), &out.to_le_bytes(), raw].concat()
 }
 

@@ -396,7 +396,7 @@ pub(crate) fn guess_ext(body: &[u8]) -> &'static str {
 /// ClamAV's Container rules: OLE2 streams, PDF/OneNote/RTF attachments, payloads an HTML page smuggles, UDF files.
 pub fn embedded(data: &[u8]) -> (&'static str, Vec<(String, Vec<u8>)>) {
     if is_ole(data) {
-        (".ole", ole_streams(data))
+        (".ole", msi_named(ole_streams(data)))
     } else if is_pdf(data) {
         (".pdf", pdf_parts(data).files)
     } else if data.starts_with(ONENOTE) {
@@ -847,10 +847,42 @@ pub fn ole_streams(data: &[u8]) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// An .msi's custom actions: (what it does: the type's low 6 bits, its source).
-fn msi_actions(streams: &[(String, Vec<u8>)]) -> Vec<(u16, String)> {
-    let get = |n: &str| streams.iter().find(|s| s.0 == n).map_or(&[][..], |s| &s.1);
-    let (pool, text, table) = (get("!_StringPool"), get("!_StringData"), get("!CustomAction"));
+fn stream<'a>(streams: &'a [(String, Vec<u8>)], name: &str) -> &'a [u8] {
+    streams.iter().find(|s| s.0 == name).map_or(&[], |s| &s.1)
+}
+
+/// The files an .msi installs, from its File table: (name in the cabinet, real name, size).
+fn msi_files(streams: &[(String, Vec<u8>)]) -> Vec<(String, String, u64)> {
+    // columns one after another: File, Component, FileName ("SHORT~1.JS|long name.js"), FileSize (4 bytes, top bit set),
+    // Version, Language, Attributes (2) and Sequence (2, or 4 in newer installers)
+    let (table, (strings, refs)) = (stream(streams, "!File"), msi_strings(streams));
+    let sized = |rows: usize| (0..rows).all(|r| table[rows * 3 * refs + r * 4 + 3] & 0x80 != 0);
+    let Some(row) = [5 * refs + 8, 5 * refs + 10].into_iter().find(|w| table.len() % w == 0 && sized(table.len() / w)) else { return vec![] };
+    let rows = table.len() / row;
+    let text = |at: usize| strings.get(table[at..at + refs].iter().rev().fold(0, |n, &b| n << 8 | b as usize)).map_or("".into(), |b| String::from_utf8_lossy(b));
+    (0..rows).map(|r| {
+        let size = &table[rows * 3 * refs + r * 4..][..4];
+        (text(r * refs).into_owned(), text((2 * rows + r) * refs).rsplit('|').next().unwrap_or("").to_string(),
+            u32::from_le_bytes([size[0], size[1], size[2], size[3] & 0x7f]) as u64)
+    }).collect()
+}
+
+/// An .msi's cabinets opened, with each file's real name: inside, a script is called something like "fil3F2A", and
+/// without its extension nothing would read it as a script.
+pub(crate) fn msi_named(streams: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    if stream(&streams, "!File").is_empty() {
+        return streams;
+    }
+    let names: std::collections::HashMap<String, String> = msi_files(&streams).into_iter().map(|f| (f.0, f.1)).collect();
+    streams.into_iter().flat_map(|(name, body)| match crate::bundles::members(&body) {
+        Some((".cab", files)) if body.starts_with(b"MSCF") => files.into_iter().map(|(n, b)| (names.get(&n).cloned().unwrap_or(n), b)).collect(),
+        _ => vec![(name, body)],
+    }).collect()
+}
+
+/// An .msi's strings, and how many bytes a table uses to refer to one.
+fn msi_strings(streams: &[(String, Vec<u8>)]) -> (Vec<&[u8]>, usize) {
+    let (pool, text) = (stream(streams, "!_StringPool"), stream(streams, "!_StringData"));
     let words: Vec<u16> = pool.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
     let refs = if words.get(1).is_some_and(|w| w & 0x8000 != 0) { 3 } else { 2 }; // bytes per string reference
     let (mut strings, mut at, mut i) = (vec![&b""[..]], 0usize, 2);
@@ -864,6 +896,12 @@ fn msi_actions(streams: &[(String, Vec<u8>)]) -> Vec<(u16, String)> {
         at += len;
         i += 2;
     }
+    (strings, refs)
+}
+
+/// An .msi's custom actions: (what it does: the type's low 6 bits, its source).
+fn msi_actions(streams: &[(String, Vec<u8>)]) -> Vec<(u16, String)> {
+    let (table, (strings, refs)) = (stream(streams, "!CustomAction"), msi_strings(streams));
     // columns one after another: Action, Type, Source, Target and, in newer installers, a 4-byte ExtendedType
     // (a length can fit both; every stored Type has its top bit set)
     let typed = |rows: usize| (0..rows).all(|r| table[rows * refs + r * 2 + 1] & 0x80 != 0);
@@ -896,6 +934,20 @@ pub fn check_msi(streams: &[(String, Vec<u8>)]) -> Vec<String> {
     }
     if acts.iter().any(|a| a.0 == 2) && !has("!File") && !has("DigitalSignature") {
         out.push("Suspicious installer: installs nothing, only runs the program hidden in it".into());
+    }
+    let files = msi_files(streams);
+    let is = |e: &[&str]| files.iter().any(|f| f.1.rsplit_once('.').is_some_and(|x| e.contains(&x.1.to_lowercase().as_str())));
+    let runs = acts.iter().any(|a| matches!(a.0, 18 | 34 | 50)); // an installed program, or any command line
+    if runs && files.len() <= 60 && is(&["csproj", "vbproj", "proj"]) && is(&["exe"]) {
+        out.push("Suspicious installer: carries a program's source code and builds it on this PC".into());
+    }
+    if runs && files.len() <= 10 && is(&["cmd", "bat", "vbs", "vbe", "js", "jse", "wsf", "ps1", "hta"])
+        && !is(&["exe", "dll", "sys", "msi", "ocx", "jar", "msix", "cab", "zip"]) {
+        out.push("Suspicious installer: installs no program, only scripts that it runs".into());
+    }
+    let hidden = streams.iter().any(|s| s.0.starts_with("Binary.") && s.1.len() > 300 << 10 && !s.1.starts_with(b"MZ"));
+    if hidden && !files.is_empty() && files.iter().map(|f| f.2).sum::<u64>() < 4096 && !acts.is_empty() && acts.iter().all(|a| matches!(a.0, 5 | 6)) {
+        out.push("Suspicious installer: installs nothing useful, only runs a script over hidden data".into());
     }
     out
 }
