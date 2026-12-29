@@ -428,6 +428,38 @@ fn pe_flags(sections: &[Section]) -> Vec<&'static str> {
     out
 }
 
+/// Names of the functions a DLL offers, at most 400.
+pub(crate) fn pe_exports(data: &[u8], sections: &[Section]) -> Vec<String> {
+    let u32at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let at = |r: u32| pe_rva(data, sections, r);
+    let Some(dir) = pe_dir(data, 0).and_then(|d| at(d.0)) else { return vec![] };
+    let (count, names) = (u32at(dir + 24).unwrap_or(0).min(400) as usize, u32at(dir + 32).and_then(at));
+    (0..count).filter_map(|i| at(u32at(names? + 4 * i)?))
+        .map(|o| data[o..].iter().take(80).take_while(|&&c| c != 0).map(|&c| c as char).collect()).collect()
+}
+
+/// Offers the functions of a well-known library but does not say what it is, as the real ones do in their version
+/// information (all 22 found among 15,395 clean programs): made for another program to load it by mistake.
+pub(crate) fn poses_as_library(exports: &[String], data: &[u8]) -> bool {
+    const PREFIX: [&str; 4] = ["JLI_", "SbieApi_", "SbieDll_", "cef_"];
+    const NAME: [&str; 6] = ["WTSQueryUserToken", "UpdateDriverForPlugAndPlayDevicesA", "UpdateDriverForPlugAndPlayDevicesW", "LoadIFilter",
+        "GetInstallDetailsPayload", "g2mcomm_winmain"];
+    exports.iter().any(|e| PREFIX.iter().any(|p| e.starts_with(p)) || NAME.contains(&e.as_str()))
+        && !data.windows(12).any(|w| w == b"V\0S\0_\0V\0E\0R\0")
+}
+
+/// Real code whose import list is missing or wiped: it finds the functions itself, unseen. Of 14,431 clean programs only signed
+/// Windows files do this. Boot programs and drivers (other subsystems) and .NET need no import list.
+pub(crate) fn hides_imports(data: &[u8], sections: &[Section], imports: &[String]) -> bool {
+    let subsystem = data.get(0x3C..0x40).and_then(|b| data.get(u32::from_le_bytes(b.try_into().unwrap()) as usize + 92));
+    // two Windows files that programs ship in their archives, where no signature is checked: known by the name inside them
+    let name = pe_dir(data, 0).and_then(|(r, _)| pe_rva(data, sections, r)).and_then(|o| data.get(o + 12..o + 16))
+        .and_then(|b| pe_rva(data, sections, u32::from_le_bytes(b.try_into().unwrap()))).map_or(&[][..], |o| &data[o..]);
+    let windows = pe_dir(data, 4).is_some() && [&b"ntdll.dll\0"[..], b"api-ms-win-crt-private-l1-1-0.dll\0"].iter().any(|n| name.starts_with(n));
+    !windows && matches!(subsystem, Some(2 | 3)) && imports.is_empty() && pe_dir(data, 14).is_none()
+        && sections.iter().filter(|s| s.3 & 0x2000_0000 != 0).map(|s| s.2.len()).sum::<usize>() >= 32 << 10
+}
+
 /// Data directory `i` of a PE file as (RVA, size), and RVA -> file offset; None for anything else.
 pub(crate) fn pe_dir(data: &[u8], i: usize) -> Option<(u32, u32)> {
     let u16at = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
@@ -455,11 +487,19 @@ pub(crate) fn pe_role(imports: &[String]) -> Option<&'static str> {
         return Some("changes what you copy, without a window");
     }
     // a short list of harmless questions no real program needs together: a cover for what it looks up while running
-    const COVER: [&str; 14] = ["getmenucheckmarkdimensions", "getkeyboardtype", "getdoubleclicktime", "getcaretblinktime", "getlargepageminimum",
+    const COVER: [&str; 19] = ["getmenucheckmarkdimensions", "getkeyboardtype", "getdoubleclicktime", "getcaretblinktime", "getlargepageminimum",
         "getsystemdefaultuilanguage", "getuserdefaultuilanguage", "getsystemdefaultlangid", "getuserdefaultlangid", "getsystemdefaultlcid",
-        "getcurrentprocessornumber", "getactiveprocessorgroupcount", "getdesktopwindow", "getcapture"];
+        "getcurrentprocessornumber", "getactiveprocessorgroupcount", "getdesktopwindow", "getcapture",
+        "getprocessversion", "getmessagepos", "getqueuestatus", "getsyscolorbrush", "getconsolecp"];
     if own <= 30 && COVER.iter().filter(|f| has(f)).count() >= 5 {
         return Some("hides which Windows functions it uses");
+    }
+    // looks for someone watching it, goes online, writes to the registry and starts programs, all in one small program
+    let any = |f: &[&str]| f.iter().any(|f| has(f));
+    if own <= 60 && any(&["isdebuggerpresent", "checkremotedebuggerpresent"]) && any(&["regsetvalueexa", "regsetvalueexw"])
+        && any(&["createprocessa", "createprocessw", "shellexecutea", "shellexecutew", "shellexecuteexw", "winexec"])
+        && any(&["winhttpsendrequest", "internetopenurla", "internetopenurlw", "httpsendrequesta", "httpsendrequestw", "urldownloadtofilea", "urldownloadtofilew"]) {
+        return Some("hides from debuggers while it goes online and starts programs");
     }
     // memory, a thread and next to nothing else: starts code it carries as data
     (own <= 6 && has("virtualalloc") && has("createthread") && !has("getprocaddress")).then_some("only loads hidden code into memory")
@@ -643,7 +683,14 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
     if pe_dir(data, 14).is_some() && crypter_names(data) >= 40 {
         hits.push("Suspicious program: machine-made names in its code".into());
     }
-    hits.extend(pe_role(&pe_imports(data, &sections)).map(|r| format!("Suspicious program: {r}")));
+    let imports = pe_imports(data, &sections);
+    hits.extend(pe_role(&imports).map(|r| format!("Suspicious program: {r}")));
+    if poses_as_library(&pe_exports(data, &sections), data) {
+        hits.push("Suspicious program: pretends to be a well-known library".into());
+    }
+    if hides_imports(data, &sections, &imports) {
+        hits.push("Suspicious program: hides which Windows functions it uses".into());
+    }
     hits.extend(timed("program model", || crate::model::verdict(data, &sections)));
     // .pyc: PyInstaller's scripts and modules (marshalled code keeps its strings as they are)
     if ext == ".js" && obfuscated_js(data) {

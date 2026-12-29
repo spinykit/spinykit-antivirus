@@ -2506,12 +2506,25 @@ fn tiny_programs_are_judged_by_what_they_can_do() {
     let cover = ["getkeyboardtype", "getcaretblinktime", "getlargepageminimum", "getcapture", "getsystemdefaultlangid"];
     assert!(role(&cover).unwrap().contains("hides"));
     assert_eq!(role(&cover[1..]), None);
+    let spy = ["isdebuggerpresent", "winhttpsendrequest", "regsetvalueexa", "createprocessa"];
+    assert!(role(&spy).unwrap().contains("debuggers"));
+    assert_eq!(role(&spy[1..]), None);
+    let poses = |name: &str, data: &[u8]| engine::poses_as_library(&[name.to_string()], data);
+    assert!(poses("JLI_Launch", b"MZ"));
+    assert!(!poses("JLI_Launch", b"MZ V\0S\0_\0V\0E\0R\0S\0I\0O\0N\0") && !poses("Launch", b"MZ"));
+    let hides = |code: usize, subsystem: u8| {
+        let mut pe = tiny_pe(&[(".text", 0x6000_0020, vec![0xc3; code])], 0, b"");
+        pe[0x40 + 92] = subsystem;
+        engine::hides_imports(&pe, &engine::pe_sections(&pe), &[])
+    };
+    // plenty of code and no import list; little code, and a boot program, are fine
+    assert_eq!((hides(40_000, 2), hides(4_000, 2), hides(40_000, 10)), (true, false, false));
     let load = ["virtualalloc", "createthread", "sleep", "disablethreadlibrarycalls"];
     assert!(role(&load).unwrap().contains("memory"));
     assert_eq!(role(&[&load[..], &["readfile", "writefile", "closehandle"]].concat()), None);
 }
 
-/// False-alarm check of `pe_role` over the clean programs under SPINY_SCAN (folders separated by ';').
+/// False-alarm check of `pe_role` and `hides_imports` over the clean programs under SPINY_SCAN (folders separated by ';').
 #[test]
 #[ignore]
 fn program_roles_on_dirs() {
@@ -2519,10 +2532,13 @@ fn program_roles_on_dirs() {
     for dir in std::env::var("SPINY_SCAN").expect("SPINY_SCAN").split(';') {
         for e in walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file()) {
             let ext = engine::ext_of(&e.path().to_string_lossy());
-            if ![".exe", ".dll", ".scr", ".cpl", ".ocx", ".pyd", ".node"].contains(&ext.as_str()) || e.metadata().map_or(true, |m| m.len() > 4 << 20) { continue }
+            if ![".exe", ".dll", ".scr", ".cpl", ".ocx", ".pyd", ".node"].contains(&ext.as_str()) || e.metadata().map_or(true, |m| m.len() > 12 << 20) { continue }
             let Ok(data) = std::fs::read(e.path()) else { continue };
             n += 1;
-            if let Some(r) = engine::pe_role(&engine::pe_imports(&data, &engine::pe_sections(&data))) {
+            let sections = engine::pe_sections(&data);
+            let imports = engine::pe_imports(&data, &sections);
+            if let Some(r) = engine::pe_role(&imports).or(engine::hides_imports(&data, &sections, &imports).then_some("no import list"))
+                .or(engine::poses_as_library(&engine::pe_exports(&data, &sections), &data).then_some("poses as a library")) {
                 println!("HIT {r} {}", e.path().display());
             }
         }
