@@ -392,6 +392,35 @@ pub(crate) fn guess_ext(body: &[u8]) -> &'static str {
     }
 }
 
+/// A RAR 5 archive with an alternate stream (a file's hidden second content) whose name climbs out of the folder with "..":
+/// old versions of WinRAR write it anywhere, such as the Startup folder. Other tools, bsdtar too, don't even list it.
+fn rar_escapes(data: &[u8]) -> bool {
+    fn number(b: &[u8], p: &mut usize) -> Option<usize> { // 7 bits a byte, the lowest first
+        let mut n = 0u64;
+        for shift in (0..63).step_by(7) {
+            let c = *b.get(*p)?;
+            *p += 1;
+            n |= ((c & 127) as u64) << shift;
+            if c & 128 == 0 { return usize::try_from(n).ok() }
+        }
+        None
+    }
+    let mut at = 8; // the signature
+    let mut block = || -> Option<bool> {
+        let mut p = at + 4; // its checksum
+        let size = number(data, &mut p)?;
+        let head = data.get(p..p.checked_add(size)?)?;
+        let mut q = 0;
+        let (kind, flags) = (number(head, &mut q)?, number(head, &mut q)?);
+        if flags & 1 != 0 { number(head, &mut q)?; }
+        let body = if flags & 2 != 0 { number(head, &mut q)? } else { 0 };
+        at = (p + size).checked_add(body)?;
+        let has = |k: &[u8]| head.windows(k.len()).any(|w| w == k);
+        Some(kind == 3 && has(b"STM") && (has(b"..\\") || has(b"../")))
+    };
+    data.starts_with(b"Rar!\x1a\x07\x01\0") && std::iter::from_fn(&mut block).take(100_000).any(|b| b)
+}
+
 /// Files inside a document or disk image, scanned like archive members, with the container's extension for
 /// ClamAV's Container rules: OLE2 streams, PDF/OneNote/RTF attachments, payloads an HTML page smuggles, UDF files.
 pub fn embedded(data: &[u8]) -> (&'static str, Vec<(String, Vec<u8>)>) {
@@ -1008,7 +1037,9 @@ pub fn vba_autorun(data: &[u8]) -> bool {
 
 /// Findings for a document's bytes; picks the format by its magic, so a renamed file is still checked.
 pub fn check(data: &[u8]) -> Vec<String> {
-    if is_pdf(data) {
+    if data.starts_with(b"Rar!") {
+        rar_escapes(data).then(|| "Archive: hides a file that WinRAR puts outside the folder you choose (CVE-2025-8088)".to_string()).into_iter().collect()
+    } else if is_pdf(data) {
         check_pdf(data, &pdf_parts(data))
     } else if data.starts_with(LNK) {
         lnk(data)

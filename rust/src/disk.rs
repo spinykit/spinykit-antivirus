@@ -2,6 +2,7 @@
 //! files in them carry no "from the internet" mark, so malware is mailed this way. Read-only, never mounted.
 use std::collections::{HashMap, HashSet};
 
+pub const DISK_EXT: &[&str] = &[".vhd", ".vhdx"];
 const MAX_FILES: usize = 5000;
 /// A path is only shown, so a longer one just loses its first folders.
 const MAX_PATH: usize = 1000;
@@ -141,12 +142,15 @@ pub fn sideload_kit(files: &[(String, Vec<u8>)]) -> bool {
     let odd = |n: &str| [".dat", ".bin", ".cfg", ".ini", ".log", ".txt", ".db", ".tmp", ""].contains(&crate::engine::ext_of(n).as_str());
     // without what Windows itself keeps on every disk
     let own: Vec<_> = files.iter().filter(|f| !f.0.starts_with('$') && !f.0.starts_with("System Volume Information/")).collect();
-    let dll = |f: &(String, Vec<u8>)| own.len() <= 20 && crate::engine::ext_of(&f.0) == ".dll" && f.1.starts_with(b"MZ");
     let secret = |f: &(String, Vec<u8>)| odd(&f.0) && (1500..4 << 20).contains(&f.1.len()) && crate::engine::entropy(&f.1) > 7.8;
-    own.len() <= 60 && own.iter().any(|f| {
-        let mut near = own.iter().filter(|p| p.1.starts_with(b"MZ") && p.0[..folder(&p.0)] == f.0[..folder(&f.0)]);
-        dll(f) && near.clone().any(|p| crate::engine::ext_of(&p.0) == ".exe") || secret(f) && near.next().is_some()
-    })
+    planted_dll(&own.iter().map(|f| (f.0.as_str(), f.1.starts_with(b"MZ"))).collect::<Vec<_>>(), 20)
+        || own.len() <= 60 && own.iter().any(|f| secret(f) && own.iter().any(|p| p.1.starts_with(b"MZ") && p.0[..folder(&p.0)] == f.0[..folder(&f.0)]))
+}
+
+/// At most `most` files (name, is a program), a program and a DLL side by side among them.
+pub fn planted_dll(files: &[(&str, bool)], most: usize) -> bool {
+    let folders = |kind: &str| files.iter().filter(|f| f.1 && crate::engine::ext_of(f.0) == kind).map(|f| f.0.rfind('/').map_or("", |i| &f.0[..i])).collect::<HashSet<_>>();
+    files.len() <= most && !folders(".exe").is_disjoint(&folders(".dll"))
 }
 
 /// Reads the listed files (path, size, place) within the budget.

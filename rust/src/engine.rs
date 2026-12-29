@@ -1008,6 +1008,18 @@ fn scan_single(src: impl Read + Send, kind: &str, shown: &str, sigs: &Sigs, scan
     Some(found)
 }
 
+const BLOWN_UP: &str = "Suspicious program: blown up with empty data so that scanners skip it";
+const MAX_PACKED_DISK: u64 = 192 << 20; // a virtual disk in a zip: mostly empty space
+
+/// A program too large to be read here that packs to almost nothing; real ones shrink to a half or a third.
+fn blown_up(name: &str, size: u64, packed: u64) -> bool {
+    [".exe", ".dll", ".scr", ".com"].contains(&ext_of(name).as_str()) && size / 15 > packed
+}
+
+const PLANTED_DLL: &str = "Suspicious disk image: made to run a program with a planted DLL";
+/// Software on a disc comes with more files than this.
+const SMALL_IMAGE: usize = 8;
+
 /// Opens an archive held in memory (an archive member, or a program's appended archive) at nesting `depth`.
 fn scan_bytes(data: &[u8], ext: &str, shown: &str, sigs: &Sigs, scanner: &mut Scanners, depth: u32) -> Vec<Finding> {
     if depth >= MAX_DEPTH {
@@ -1055,8 +1067,9 @@ fn scan_bytes(data: &[u8], ext: &str, shown: &str, sigs: &Sigs, scanner: &mut Sc
         if container == ".inno" {
             found.extend(crate::bundles::inno_lure(&files).map(|m| finding("suspicious", m, shown)));
         }
-        if container == ".vhd" && crate::disk::sideload_kit(&files) {
-            found.push(finding("suspicious", "Suspicious disk image: made to run a program with a planted DLL", shown));
+        let image = |f: &[(String, Vec<u8>)]| crate::disk::planted_dll(&f.iter().map(|f| (f.0.as_str(), f.1.starts_with(b"MZ"))).collect::<Vec<_>>(), SMALL_IMAGE);
+        if container == ".vhd" && crate::disk::sideload_kit(&files) || container == ".udf" && image(&files) {
+            found.push(finding("suspicious", PLANTED_DLL, shown));
         }
         for (name, bytes) in files {
             if !take(bytes.len() as u64) {
@@ -1125,6 +1138,9 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
     if !OFFICE_X.contains(&ext) && (1..=3).contains(&files.len()) && files.iter().all(|e| crate::script::SCRIPT_EXT.contains(&e.as_str()) && e != ".ps1") {
         found.push(finding("suspicious", "Archive holds only a script", shown_base));
     }
+    // a Java program under another name: Java starts it all the same
+    let java_inside = ext == ".zip" && files.iter().any(|e| e == ".class") && z.file_names().flatten().any(|n| n == "META-INF/MANIFEST.MF");
+    let ext = if java_inside { ".jar" } else { ext };
     // a browser extension that reads cookies on every site; the stores refuse obfuscated code, so none of theirs has it
     let manifest = z.file_names().flatten().find(|n| n.rsplit('/').next() == Some("manifest.json")).map(String::from);
     let mut spy = manifest.is_some_and(|n| {
@@ -1138,6 +1154,7 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
     // Java trojans: a few loader classes that decrypt one big unreadable file and run it as code
     let mut java = crate::model::Java::default();
     let (mut total, mut sealed, mut hollow, mut decrypts, mut loads) = (0, 0, 0, false, false);
+    let (mut launcher, mut parts) = (String::new(), vec![]);
     for i in 0..z.len() {
         if z.by_index_raw(i).is_ok_and(|m| m.encrypted()) {
             ENCRYPTED.set(true);
@@ -1154,7 +1171,11 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         // an RTF named .xml: Word opens it by its content, and so do exploits hidden this way
         let mut head = vec![];
         let disguised = skip && lower.ends_with(".xml") && (&mut m).take(5).read_to_end(&mut head).is_ok() && head == b"{\\rtf";
-        if m.is_dir() || (skip && !disguised) || m.size() > MAX_BYTES || !take(m.size()) {
+        let most = if crate::disk::DISK_EXT.contains(&ext_of(&mname).as_str()) { MAX_PACKED_DISK } else { MAX_BYTES };
+        if m.size() > most && blown_up(&mname, m.size(), m.compressed_size()) && (&mut m).take(2).read_to_end(&mut head).is_ok() && head == b"MZ" {
+            found.push(finding("suspicious", BLOWN_UP, &format!("{shown_base} > {mname}")));
+        }
+        if m.is_dir() || (skip && !disguised) || m.size() > most || !take(m.size()) {
             continue;
         }
         let mut data = Vec::with_capacity(m.size() as usize);
@@ -1165,6 +1186,12 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         }
         let shown = format!("{shown_base} > {mname}");
         let mext = ext_of(&mname);
+        if files.len() <= 8 {
+            parts.push((lower.rsplit('/').next().unwrap_or("").to_string(), data.len()));
+            if [".bat", ".cmd"].contains(&mext.as_str()) && data.len() < 200 {
+                launcher = String::from_utf8_lossy(&data).to_lowercase();
+            }
+        }
         if spy && mext == ".js" && obfuscated_js(&data) {
             spy = false; // once per extension
             found.push(finding("suspicious", SPY_EXTENSION, shown_base));
@@ -1193,6 +1220,11 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         }
         found.extend(member_findings(&data, &mext, ext, &shown, sigs, scanner));
         found.extend(scan_bytes(&data, &mext, &shown, sigs, scanner, depth + 1));
+    }
+    // a clean interpreter, a large script dressed up as text, and one line that brings them together
+    let named = |ends: &[&str], least: usize| parts.iter().any(|(n, size)| *size >= least && ends.iter().any(|e| n.ends_with(e)) && launcher.contains(n.as_str()));
+    if named(&[".exe"], 0) && named(&[".txt", ".log", ".dat", ".ini", ".cfg", ".csv"], 50_000) {
+        found.push(finding("suspicious", "Archive starts a program with a script disguised as text", shown_base));
     }
     if blob && runs {
         found.push(finding("suspicious", "Game mod that unpacks and runs hidden code", shown_base));
@@ -1306,15 +1338,18 @@ fn scan_packed(mut file: File, container: &str, shown: &str, sigs: &Sigs, scanne
     let sizes: Option<Vec<u64>> = text.lines().filter(|l| l.starts_with('-'))
         .map(|l| l.split_whitespace().nth(4).and_then(|s| s.parse().ok())).collect();
     let Some(sizes) = sizes.filter(|s| listed && !s.is_empty()) else { return vec![] };
+    let packed = file.metadata().map_or(u64::MAX, |m| m.len());
+    let mut found: Vec<Finding> = text.lines().filter(|l| l.starts_with('-')).zip(&sizes)
+        .filter(|(l, s)| **s > MAX_BYTES && blown_up(l, **s, packed)).map(|_| finding("suspicious", BLOWN_UP, shown)).take(1).collect();
     if !take(sizes.iter().sum()) {
-        return vec![];
+        return found;
     }
-    let mut found = vec![];
     // rewritten as one tar stream on stdout, each member checked in memory as it comes: members unpacked to disk were
     // deleted by Windows Defender (or another antivirus) before we could read them, so the archive looked clean
     let Some((out, end)) = stream(std::process::Command::new(&tar).args(["-cf", "-", "@-"]), &file, 600) else { return found };
     // members get the archive-member checks, so ClamAV's RAR/7z Container rules apply to them
     let mut stream = tar::Archive::new(out);
+    let mut names = vec![];
     for mut e in stream.entries().into_iter().flatten().flatten() {
         if !e.header().entry_type().is_file() || e.size() > MAX_BYTES {
             continue;
@@ -1325,8 +1360,12 @@ fn scan_packed(mut file: File, container: &str, shown: &str, sigs: &Sigs, scanne
             continue;
         }
         let (mext, ms) = (ext_of(&rel), format!("{shown} > {rel}"));
+        names.push((rel, data.starts_with(b"MZ")));
         found.extend(member_findings(&data, &mext, container, &ms, sigs, scanner));
         found.extend(scan_bytes(&data, &mext, &ms, sigs, scanner, depth + 1));
+    }
+    if [".iso", ".img"].contains(&container) && crate::disk::planted_dll(&names.iter().map(|n| (n.0.as_str(), n.1)).collect::<Vec<_>>(), SMALL_IMAGE) {
+        found.push(finding("suspicious", PLANTED_DLL, shown));
     }
     let _ = io::copy(&mut stream.into_inner(), &mut io::sink()); // the padding after the last member: lets tar end by itself
     let (ok, stderr) = end.join().unwrap_or_default();
@@ -1674,7 +1713,7 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
                     let single = if SINGLE.contains(&kind) { File::open(path).ok().and_then(|f| scan_single(f, kind, &shown, sigs, scanner, depth)) } else { None };
                     single.or_else(|| Some(scan_packed(File::open(path).ok()?, kind, &shown, sigs, scanner, depth))).unwrap_or_default()
                 });
-            } else if (CONTAINERS.contains(&ext.as_str()) || crate::mail::MAIL_EXT.contains(&ext.as_str())) && entry.size <= if ext.starts_with(".vhd") { MAX_DISK } else { MAX_BYTES } {
+            } else if (CONTAINERS.contains(&ext.as_str()) || crate::mail::MAIL_EXT.contains(&ext.as_str())) && entry.size <= if crate::disk::DISK_EXT.contains(&ext.as_str()) { MAX_DISK } else { MAX_BYTES } {
                 let map = File::open(path).and_then(|f| view(&f, sys::can_vanish(path)));
                 if let Some(map) = map.ok().filter(|m| m.len() as u64 <= MAX_BYTES || crate::disk::is_disk(m)) {
                     inner = timed("file: archive members", || scan_bytes(&map, &ext, &shown, sigs, scanner, depth));

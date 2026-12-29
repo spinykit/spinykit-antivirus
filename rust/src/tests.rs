@@ -968,6 +968,68 @@ fn virtual_disks_are_opened() {
 }
 
 #[test]
+fn rar_that_writes_outside_the_folder_is_flagged() {
+    // checksum, size, kind, flags (data follows), data size, then as much of the header as is read
+    let block = |kind: u8, rest: &[u8], data: &[u8]| [&[0; 4][..], &[rest.len() as u8 + 3, kind, 2, data.len() as u8], rest, data].concat();
+    let rar = |stream: &[u8]| [&b"Rar!\x1a\x07\x01\0"[..], &block(2, b"a.pdf", b"text"), &block(3, &[b"STM", stream].concat(), b"more")].concat();
+    let hit = |d: &[u8]| crate::docs::check(d).iter().any(|h| h.contains("outside the folder"));
+    assert!(hit(&rar(br":..\..\Startup\a.lnk")));
+    assert!(!hit(&rar(b":Zone.Identifier")));
+    let bad = rar(br":..\a");
+    (0..bad.len()).for_each(|n| { hit(&bad[..n]); }); // cut short: no panic
+}
+
+#[test]
+fn blown_up_programs_and_disks_in_archives_are_seen() {
+    let d = tmp();
+    let packed = |name: &str, body: &[u8]| {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        z.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        std::io::Write::write_all(&mut z, body).unwrap();
+        z.finish().unwrap().into_inner()
+    };
+    let mut big = vec![0u8; 65 << 20];
+    big[..2].copy_from_slice(b"MZ");
+    std::fs::write(d.join("a.zip"), packed("a.exe", &big)).unwrap();
+    std::fs::write(d.join("b.zip"), packed("b.bin", &big)).unwrap(); // no program's name
+    let src = tmp();
+    std::fs::write(src.join("a.exe"), &big).unwrap();
+    bsdtar(&d.join("c.tar.xz"), &["--xz"], &src, "a.exe");
+    let (_, bare) = crate::disk::tests::images("bad.bin", BAD).pop().unwrap();
+    let at = bare.len() - 512;
+    std::fs::write(d.join("d.zip"), packed("big.vhd", &[&bare[..at], &vec![0; 65 << 20], &bare[at..]].concat())).unwrap();
+    let found: Vec<_> = run(&d, &sigs(None), None, &HashSet::new()).into_iter().map(|f| f.2).collect();
+    assert_eq!(found, ["a.zip > a.exe", "c.tar.xz", "d.zip > big.vhd > docs/bad.bin"]);
+}
+
+#[test]
+fn archive_that_feeds_a_program_a_disguised_script_is_flagged() {
+    let d = tmp();
+    let text = "x = 1; ".repeat(10_000);
+    let make = |name: &str, line: &str, text: &str| std::fs::write(d.join(name), zip_bytes(&[("run.cmd", line.as_bytes()), ("a/Lua.exe", b"MZ"), ("a/log.txt", text.as_bytes())])).unwrap();
+    make("a.zip", "start lua.exe log.txt", &text);
+    make("b.zip", "start lua.exe", &text);
+    make("c.zip", "start lua.exe log.txt", "short");
+    let found: Vec<_> = run(&d, &sigs(None), None, &HashSet::new()).into_iter().map(|f| f.2).collect();
+    assert_eq!(found, ["a.zip"]);
+}
+
+#[test]
+fn small_images_with_a_planted_dll_are_flagged() {
+    let d = tmp();
+    let make = |name: &str, files: &[&str]| {
+        let src = tmp();
+        files.iter().for_each(|f| std::fs::write(src.join(f), if f.ends_with(".txt") { "text" } else { "MZ" }).unwrap());
+        bsdtar(&d.join(name), &["--format=iso9660"], &src, ".");
+    };
+    make("a.iso", &["a.exe", "b.dll", "c.txt"]);
+    make("b.iso", &["a.exe", "c.txt"]);
+    make("c.iso", &["a.exe", "b.dll", "1.txt", "2.txt", "3.txt", "4.txt", "5.txt", "6.txt", "7.txt"]);
+    let found: Vec<_> = run(&d, &sigs(None), None, &HashSet::new()).into_iter().filter(|f| f.1.contains("planted DLL")).map(|f| f.2).collect();
+    assert_eq!(found, ["a.iso"]);
+}
+
+#[test]
 fn self_extractors_are_opened() {
     let d = tmp();
     let src = tmp();
