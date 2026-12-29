@@ -906,6 +906,9 @@ fn scan_bytes(data: &[u8], ext: &str, shown: &str, sigs: &Sigs, scanner: &mut Sc
         if container == ".nsis" && crate::bundles::empty_installer(&files) {
             found.push(finding("suspicious", "Suspicious program: an installer with hidden code and nothing to install", shown));
         }
+        if container == ".inno" {
+            found.extend(crate::bundles::inno_lure(&files).map(|m| finding("suspicious", m, shown)));
+        }
         for (name, bytes) in files {
             if !take(bytes.len() as u64) {
                 break;

@@ -821,7 +821,7 @@ fn inno_calls(b: &mut [u8]) {
 
 /// The files of an Inno Setup installer (5.5 to 7.0), and its setup data with the compiled script first. The setup
 /// data's second block has one entry per file: where its chunk starts, its place in the unpacked chunk, its size, its
-/// hash. Password-protected ones, and those of other compression methods (zlib, bzip2), stay closed.
+/// hash, and after its size the chunk's packed size. Password-protected ones and bzip2 stay closed.
 fn inno(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     const ID: &[u8] = b"Inno Setup Setup Data (";
     // the loader's code has this text too; since 6.5 there is an encryption header before the first block
@@ -847,7 +847,9 @@ fn inno(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         if at != open {
             open = at;
             chunk = match data.get(first.saturating_add(at)..).and_then(|c| c.strip_prefix(b"zlb\x1a")) {
+                Some(c) if le64(e, o + 16) == le64(e, o + 8) => c[..c.len().min(le64(e, o + 8)?).min(left)].to_vec(), // stored
                 Some(c) if c.first() == Some(&0x5d) => lzma(c, left),
+                Some(c) if c.first() == Some(&0x78) => inflate(c, true, left),
                 Some(c) => lzma2(c.get(1..).unwrap_or(&[]), left), // after the dictionary size
                 None => vec![],
             };
@@ -860,8 +862,14 @@ fn inno(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         }
         out.push((format!("file{}.{}", i + 1, crate::docs::guess_ext(&f)), f));
     }
+    // the files are there, but noise in place of any known compression: encrypted
+    if out.len() == 1 && data.get(first + 4..).is_some_and(|c| !c.starts_with(b"BZh")) {
+        out[0].0 = LOCKED.into();
+    }
     Some(out)
 }
+
+const LOCKED: &str = "locked-install-script.bin";
 
 /// An installer with nothing to install (the GuLoader kind): no program besides small plugin DLLs, a block of hidden
 /// code, and junk files that repeat one byte. Compressed files are left out by their even higher entropy.
@@ -871,6 +879,25 @@ pub fn empty_installer(files: &[(String, Vec<u8>)]) -> bool {
     let plugin = |b: &[u8]| b.len() < 150 << 10 && le32(b, 0x3C).and_then(|p| b.get(p.saturating_add(23))).is_some_and(|c| c & 0x20 != 0);
     programs.iter().all(|b| plugin(b)) && data.iter().any(|b| entropy(&b[..b.len().min(300_000)]) < 0.6)
         && data.iter().any(|b| b.len() > 50 << 10 && (7.2..7.9).contains(&entropy(&b[..b.len().min(300_000)])))
+}
+
+/// What gives away an Inno Setup installer that puts none of its files in the program's folder. `files` is what
+/// `inno` found; a clean web installer has a small script, and one with a password still installs its program.
+pub fn inno_lure(files: &[(String, Vec<u8>)]) -> Option<&'static str> {
+    let (name, setup) = files.first()?;
+    let script = setup.windows(4).position(|w| w == b"IFPS")?;
+    let text: Vec<u8> = setup.iter().filter(|&&b| b != 0).map(u8::to_ascii_lowercase).collect(); // UTF-16 names as ASCII
+    let calls = setup[script..].to_ascii_lowercase();
+    let has = |b: &[u8], w: &[u8]| b.windows(w.len()).any(|x| x == w);
+    if has(&text, b"{app}\\") {
+        None
+    } else if name == LOCKED {
+        Some("Suspicious program: an installer that locks its files with a password and installs no program")
+    } else if calls.len() > 300 << 10 && has(&calls, b"downloadtemporaryfile") && has(&calls, b"exec") {
+        Some("Suspicious program: an installer that only downloads and runs other programs")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -1049,6 +1076,8 @@ pub mod tests {
     // made with Python's lzma module: a script, 700 words behind "MZ", and for Inno a program with calls and a text
     pub const NSIS_LZMA: &str = "5d0000010000030036cfa486af1fd4d616277669d1079354221f4d09fd427bea3ec3063845f0e9552053771ecd0a79835107ed9f92ae2477cd54e54c2471d6715873406dd1105e06ab6c1bca3469fc46abd0e7b1480682ca8caba15546642236fef60777233142b17f00543085a18da71f3510dc213b0a233dcc6e4df0639b6e8a8837a3694aedd9750c83f97e021641a70464c4f2cbbc647fd2e2e76ba4c261988282b5b2b2ea8f7ec5a9ef91bf11fbb4eadd60f4d6935391078d0fc1cf70cf01c68da372fa5db93db7dd39fcfc24db7549916229abcae1702f69b2aeea3329babf3cfcff135eb97ddd90e4af052f914dbe38ed40c8aff5e5ce6ec91bd1305db2600739a5a7582b1f0b68d6ed3f00012f11d0053983131e9735bae381a453bd48ef44a852b857fc9a130e709df1322cb3785df809ec7130411ff5a947be72fae8affc710739757744346657495184f304dd9aec827dee3146bc0a2246784171b1a15df59329eb3d2661614d57e196ebf1692b3b5f426fcb980d9601efd50bcd2125d3ac7e4fe9bb04f394a3a7dd6e69ca136c1bd45d43705f66e151a468cac2bded8e2f2469fd2b5a104a22bd49eeb5d4c027592dfb4893fc32527c9bc146495e33ad00e230193285bae65ed1b2fa8240d8c49c56d42cac497615d1d8514898179f26a2c9043a2d57cbce3b749c4c018766530ff98556dfbaa292eed2fea19c7c7a179ba98eb65637a7083bc094819866267dd541523476b58bf4ee4eff20cc7bbb670c8c25d8671247fca50188826c62292a0788bae638b937807a34a95e99cd72740f5563d149e5b01bb7699c1b9c837210a0f5623271be6805221e2ea92e4230742fc1901b76dd5f621dda604960736d1dd78cdad05519ab86893f736320cc058d760ffffdc89f85";
     pub const INNO_55: &str = "4d5a496e6e6f205365747570205365747570204461746120287829000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007a6c621a08e0113902915d0026968e70074490cfa1b7ab39f087e1314aa32e892f201da5afdc5120b48939bbc7fdafdd6b2b922e6a39584f6f6044093de51e95dbf14f2117993cec0a5ef361404cef43c7cf40cbcf265744ea005666b43473ef15466086b612b78c0ef829df58318dd1e7ed91b560bf49be445ff55abc8a0df0e91ba77e4f36db715aef1d6371035246b7d0a4f9c1ce83ec35e23c492d5183f4196254dda6db0a67dffe9e7c475657a2d99bd5434d17a5cb85ceda61633a044f411041c71a11eaabd9297c00d4749e80db9819d75c8f9b1232fb2e4b40e12dcfceb22c5b24f5b4efb50eb1472cfb60b716980781a2dc0f056f24018c706091a2225d27f38f33bc092e6f55d43f42536080c0e51e97247912f604d0fd0528840e902652dc15c69a61b5568452c2416b91f955e5ed06ba02648f36e2bfc9d2ae7b7dd72c30fdbcee2e1e476633a69f3e2743234a43deb2cc48570bfd457410af46f26b7820bf9efb0e740a86d472205e9bda6c6a1d0345030e6c97d28779e01ea1593233a708e5e6c4a33b07bc13bcbd4176a50ba640ea57279bbff116cfa89594b16b60940c13b45931e09f602369c89805a129d06f3ba4ecba94b88b42c08acf6874231bd82d1e9771c8186f336635a6492694dc419499606dc85f47080365a67c903561293bc1dfbd74894e4b176927d7a6ebccc72351f6e53bc81cfe8ec9ed6d6089251e5cea36e0a75afb02b408f226a3e79b629ca2d485ed7336ff02588d4bb456f8ce51cb397c3a3e688ab94abd3eacc7b7ab096dea4c4f17a0f8a5597392741c98d067e8a91f9c2679b3345ab2f5197f744eae4b6d4fa90e9a3ea0940794f1e0052d19b793130232e3746cea950c27cf0156a1644a908751c71b6503813d0922914a1dcaccc607487c54507976c2e0c3d961d9d226782d73974400496e6e6f20536574757020536574757020446174612028352e352e302900000000000000000000000000000000000000000000000000000000000000000000003fc1844d210000000134b818b25d0000010000349b8ace1fbc050bd6d055bdcc5d643c3cadfffb5860004427f74870000000019f3b0eee5d0000010000006e00738bac32db5b19c3470ddddc0b593f9c4169a17f04ffbbe1a40b6611a3dad365294d8e608ab4978e5f959cab3f9901438ae4ce6de8122033ab55bcd4db34e2103080eab98dc9b92e654beafbeb1d080a3b6b8fb9613133c2d9da5bfd0ffffff7b58000";
+    // one stored file, two in a zlib chunk
+    const INNO_MIXED: &str = "4d5a7a6c621a4d5a9000e810000000616263e9f0ffffffe810000000616263e9f0ffffffe810000000616263e9f0ffffff7a6c621a789c7d575b6ec3300cbb4a2eb40bec2f6bdd6540860c4130ecf803ac1821452a3f5d2b4bb24c518fbdbd7f6eeb6bfad8e7dfedfc7c2cf3be7eb5e9d9d6639eda63d9ceaff139af3fcb3cbdb6bf63df8ed364d98eb69ee7f1bd9b852a7bedd7f5d3fe31c4a11ab6431686e1b59bc5f1b89a439068bbc575dbd00e1f5d3e44fd1cc20e87e33422bb221e72b870043cfeba67841b96f17bb297d0a14819ad2c8588bad5907bbdf834afe4573865c6d2d102dca1d238be72c366a1e5c8082c55f2803c6e0bafc0193813418629c355fd36f48194212a78080ce37c3006ae7484e85064881cebb30ce89ff9c6b9e3eaf2dc44b0098da106017a0a4be6c8f2a2095be568c8881883b0e077be0cdf61422f722b694ead2d8e5c32848d5a6ae0a1ea0fd262cb86c8efd40c21268a21d4293cf94a90c99e020ec1321ff2ebe036b0a470b5177b72e59ec1edd6f4176d4faeacf28c0162089a1920e5a32bfedb4e930fd1a5eb21f793d88d25c30d7095e66a7e27c34b225360c2bca25d03dcbe05f04812df0c0cf8916d85224e15cd24cf6b0690a15c26840ac032d72f20304f4aa452b5b108a67c5386d0b738a8fa622f433d94f8a2c88cc27460c3752dc5519f7383439161c925ab3386f3ebf69abbed4dfba729aadbe6a7cbb4d9045d2f1374f56d2522ec4993818120eca899371389476660c6c1e0c50f06d648a55dc5ea336d462a449c436145893c1749065cfeabc27cda7eee08ce894208e06a0a3f039f67207a72de012fb32aea800425ac7fc355d788b968cd9a62b89233ecd7098ad4ac9677eba8f46772e6d7e46a63b2a67e8417e3bad89f00244752b715c804102a9553941dc9d0c4d417189a7fe00126a40368bacb99254ec3d5f8ddaf1ec2dee6e777fb07ce2e5058496e6e6f20536574757020536574757020446174612028362e372e302900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d8b2840421000000000000000134b818b25d0000010000349b8ace1fbc050bd6d055bdcc5d643c3cadfffb586000cf0bfa3f970000000000000001cf0f03645d0000010000006e0873817dd5cc5d2fa578f2ca0843f3e803635a43ee6b7458af0e605861f0f44259863a440667bdc38692e03ceb4c7d4396ee34c665a6b4c9b7c169c64bc4e547d5fba50c2fe96b9b7e79744978c45ce00e88c482be1fbeda7649c305b064c95ccfefbedb2bda9a01a85d722afb29a9f0cc44acd9b4d1cfbcf7363f070c508b699258a83f36ffffdb340000";
     pub const INNO_67: &str = "4d5a496e6e6f205365747570205365747570204461746120287829000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007a6c621a08e0113902915d0026968e70074490cfa1b7ab39f087e1314aa32e892f201da5afdc5120b48939bbc7fdafdd6b2b922e6a39584f6f6044093de51e95dbf14f2117993cec0a5ef361404cef43c7cf40cbcf265744ea005666b43473ef15466086b612b78c0ef829df58318dd1e7ed91b560bf49be445ff55abc8a0df0e91ba77e4f36db715aef1d6371035246b7d0a4f9c1ce83ec35e23c492d5183f4196254dda6db0a67dffe9e7c475657a2d99bd5434d17a5cb85ceda61633a044f411041c71a11eaabd9297c00d4749e80db9819d75c8f9b1232fb2e4b40e12dcfceb22c5b24f5b4efb50eb1472cfb60b716980781a2dc0f056f24018c706091a2225d27f38f33bc092e6f55d43f42536080c0e51e97247912f604d0fd0528840e902652dc15c69a61b5568452c2416b91f955e5ed06ba02648f36e2bfc9d2ae7b7dd72c30fdbcee2e1e476633a69f3e2743234a43deb2cc48570bfd457410af46f26b7820bf9efb0e740a86d472205e9bda6c6a1d0345030e6c97d28779e01ea1593233a708e5e6c4a33b07bc13bcbd4176a50ba640ea57279bbff116cfa89594b16b60940c13b45931e09f602369c89805a129d06f3ba4ecba94b88b42c08acf6874231bd82d1e9771c8186f336635a6492694dc419499606dc85f47080365a67c903561293bc1dfbd74894e4b176927d7a6ebccc72351f6e53bc81cfe8ec9ed6d6089251e5cea36e0a75afb02b408f226a3e79b629ca2d485ed7336ff02588d4bb456f8ce51cb397c3a3e688ab94abd3eacc7b7ab096dea4c4f17a0f8a5597392741c98d067e8a91f9c2679b3345ab2f5197f744eae4b6d4fa90e9a3ea0940794f1e0052d19b793130232e3746cea950c27cf0156a1644a908751c71b6503813d0922914a1dcaccc607487c54507976c2e0c3d961d9d226782d73974400496e6e6f20536574757020536574757020446174612028362e372e302900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d8b2840421000000000000000134b818b25d0000010000349b8ace1fbc050bd6d055bdcc5d643c3cadfffb5860008c1f8128960000000000000001f0765f8e5d0000010000006e08736bac32db5aa6fe7ba3372ad672b8eab901d497e0442927af3a6589da681c065688707c722a1d8c52d870aead6602dfa7f99ce17402ad60d88115ef46f7f8f8a22ef652c886a065f451a4e4daa1f8ad57bfa13dd1f3ce184f0bc3bc5d66d35a945f95cda7c1d4fdb9351cde8a0bebd5b9b7075045fb37919d188eb1022a6fc60beaeefffff2d88000";
 
     pub fn nsis_lzma() -> Vec<u8> {
@@ -1075,6 +1104,24 @@ pub mod tests {
     }
 
     #[test]
+    fn installers_that_install_nothing_of_their_own() {
+        let lure = |name: &str, dest: &str, size: usize| {
+            let names: Vec<u8> = dest.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            inno_lure(&[(name.into(), [&names[..], b"IFPS", &vec![b'x'; size], b"DOWNLOADTEMPORARYFILE ShellExec"].concat())])
+        };
+        assert!(lure("", r"{tmp}\a.dll", 400_000).is_some_and(|m| m.contains("downloads")));
+        assert_eq!((lure("", r"{app}\a.exe", 400_000), lure("", r"{tmp}\a.dll", 40_000)), (None, None));
+        assert!(lure(LOCKED, r"{tmp}\a.dll", 40_000).is_some_and(|m| m.contains("password")));
+        assert_eq!(lure(LOCKED, r"{app}\a.exe", 40_000), None);
+        // an encrypted chunk is noise where the packed data should start
+        let mut exe = hex::decode(INNO_67).unwrap();
+        let at = exe.windows(4).position(|w| w == b"zlb\x1a").unwrap();
+        exe[at + 4..at + 40].fill(0xc7);
+        let files = members(&exe).unwrap().1;
+        assert_eq!((files.len(), &files[0].0[..]), (1, LOCKED));
+    }
+
+    #[test]
     fn lzma_installers() {
         let mut x = 7u32;
         let words: Vec<&str> = (0..700).map(|_| {
@@ -1085,7 +1132,7 @@ pub mod tests {
         let files = members(&nsis_lzma()).unwrap();
         assert_eq!((files.0, &files.1[0].1[..], &files.1[1].1), (".nsis", &b"script"[..], &text));
         let code = [&b"MZ\x90\0"[..], &b"\xe8\x10\0\0\0abc\xe9\xf0\xff\xff\xff".repeat(3)].concat();
-        for exe in [INNO_55, INNO_67] {
+        for exe in [INNO_55, INNO_67, INNO_MIXED] {
             let exe = hex::decode(exe).unwrap();
             let (kind, files) = members(&exe).unwrap();
             assert_eq!((kind, files.len(), &files[0].1[..]), (".inno", 4, &b"install script"[..]));
