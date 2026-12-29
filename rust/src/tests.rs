@@ -2524,6 +2524,26 @@ fn tiny_programs_are_judged_by_what_they_can_do() {
     assert_eq!(role(&[&load[..], &["readfile", "writefile", "closehandle"]].concat()), None);
 }
 
+#[test]
+fn dotnet_programs_are_judged_by_the_names_they_use() {
+    let role = |names: &[&str], more: usize| {
+        let heap = [names.join("\0"), (0..more).map(|i| format!("\0Name{i}")).collect()].concat();
+        let streams = [&[36, 0, 0, 0][..], &(heap.len() as u32).to_le_bytes(), b"#Strings\0\0\0\0"].concat();
+        let metadata = [&b"junkBSJB\x01\0\x01\0\0\0\0\0\0\0\0\0\0\0\x01\0"[..], &streams, heap.as_bytes()].concat();
+        let names = engine::net_names(&metadata).unwrap();
+        engine::net_role(&names)
+    };
+    let shell = ["HttpContext", "get_Request", "Process", "Start", "Write"];
+    assert!(role(&shell, 10).unwrap().contains("web server"));
+    assert_eq!((role(&shell[1..], 10), role(&shell, 500)), (None, None)); // a whole web program may start others
+    assert!(role(&["DownloadData", "ManagementClass", "InvokeMethod", "FromBase64String"], 10).unwrap().contains("downloads"));
+    assert!(role(&["LoadLibraryA", "GetProcAddress", "GetDelegateForFunctionPointer", "BlockCopy", "ToInt16", "ToInt32"], 10).unwrap().contains("inside another"));
+    assert!(role(&["AppDomainManager", "InitializeNewDomain"], 10).unwrap().contains("start"));
+    assert!(role(&["GetPixel", "CreateDelegate", "FromBase64String"], 10).unwrap().contains("picture"));
+    assert!(role(&["GetStealerLogs"], 5000).unwrap().contains("stealing"));
+    assert_eq!(engine::net_names(b"BSJB\x01\0\x01\0\0\0\0\0\xff\xff\xff\xff"), None);
+}
+
 /// False-alarm check of `pe_role` and `hides_imports` over the clean programs under SPINY_SCAN (folders separated by ';').
 #[test]
 #[ignore]
@@ -2538,7 +2558,8 @@ fn program_roles_on_dirs() {
             let sections = engine::pe_sections(&data);
             let imports = engine::pe_imports(&data, &sections);
             if let Some(r) = engine::pe_role(&imports).or(engine::hides_imports(&data, &sections, &imports).then_some("no import list"))
-                .or(engine::poses_as_library(&engine::pe_exports(&data, &sections), &data).then_some("poses as a library")) {
+                .or(engine::poses_as_library(&engine::pe_exports(&data, &sections), &data).then_some("poses as a library"))
+                .or(engine::net_names(&data).and_then(|n| engine::net_role(&n))) {
                 println!("HIT {r} {}", e.path().display());
             }
         }

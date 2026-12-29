@@ -441,7 +441,7 @@ pub(crate) fn pe_exports(data: &[u8], sections: &[Section]) -> Vec<String> {
 /// Offers the functions of a well-known library but does not say what it is, as the real ones do in their version
 /// information (all 22 found among 15,395 clean programs): made for another program to load it by mistake.
 pub(crate) fn poses_as_library(exports: &[String], data: &[u8]) -> bool {
-    const PREFIX: [&str; 4] = ["JLI_", "SbieApi_", "SbieDll_", "cef_"];
+    const PREFIX: [&str; 5] = ["MpConfig", "JLI_", "SbieApi_", "SbieDll_", "cef_"];
     const NAME: [&str; 6] = ["WTSQueryUserToken", "UpdateDriverForPlugAndPlayDevicesA", "UpdateDriverForPlugAndPlayDevicesW", "LoadIFilter",
         "GetInstallDetailsPayload", "g2mcomm_winmain"];
     exports.iter().any(|e| PREFIX.iter().any(|p| e.starts_with(p)) || NAME.contains(&e.as_str()))
@@ -656,6 +656,49 @@ pub(crate) fn crypter_names(data: &[u8]) -> usize {
     }).collect::<std::collections::HashSet<_>>().len()
 }
 
+/// The names a .NET program declares or refers to (its metadata's #Strings).
+pub(crate) fn net_names(data: &[u8]) -> Option<HashSet<&str>> {
+    let u32at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    let root = data.windows(4).position(|w| w == b"BSJB")?;
+    let mut at = root + 16 + u32at(root + 12)? + 4;
+    for _ in 0..data.get(at - 2..at).map(|b| u16::from_le_bytes([b[0], b[1]]))?.min(16) {
+        let (start, len) = (root + u32at(at)?, u32at(at + 4)?);
+        let name = data.get(at + 8..)?.split(|&b| b == 0).next()?;
+        if name == b"#Strings" {
+            return Some(data.get(start..start.checked_add(len)?)?.split(|&b| b == 0).filter_map(|n| std::str::from_utf8(n).ok()).filter(|n| !n.is_empty()).collect());
+        }
+        at += 8 + (name.len() / 4 + 1) * 4;
+    }
+    None
+}
+
+/// What a .NET program is for, told by the names it uses together. Of 2,883 clean ones only big Microsoft libraries
+/// (3,500 names and more) use any of these together.
+pub(crate) fn net_role(names: &HashSet<&str>) -> Option<&'static str> {
+    let all = |w: &[&str]| w.iter().all(|w| names.contains(w));
+    let any = |w: &[&str]| w.iter().any(|w| names.contains(w));
+    // malware kits name their own parts plainly
+    const PLAIN: [&str; 8] = ["stealer", "keylogger", "hvnc", "ransomware", "uacbypass", "amsibypass", "chromiumpassword", "chromiumcreditcard"];
+    if names.iter().map(|n| n.to_lowercase()).any(|n| PLAIN.iter().any(|p| n.contains(p))) {
+        return Some("names its own parts after stealing or spying");
+    }
+    if names.len() <= 150 && all(&["HttpContext", "get_Request", "Process", "Start"]) && any(&["Write", "BinaryWrite"]) {
+        return Some("runs commands sent to a web server");
+    }
+    if names.len() <= 300 && any(&["DownloadData", "DownloadString", "DownloadFile"]) && any(&["ManagementClass", "ManagementObject"])
+        && all(&["InvokeMethod", "FromBase64String"]) {
+        return Some("downloads programs and starts them through Windows management");
+    }
+    // reads a program's headers by hand and calls Windows through functions it looks up: puts that program into another
+    if names.len() <= 400 && all(&["GetProcAddress", "GetDelegateForFunctionPointer", "BlockCopy", "ToInt16", "ToInt32"]) && any(&["LoadLibraryA", "LoadLibrary"]) {
+        return Some("starts a program hidden inside another");
+    }
+    if names.len() <= 3000 && all(&["AppDomainManager", "InitializeNewDomain"]) {
+        return Some("made to be loaded into other .NET programs as they start");
+    }
+    (names.len() <= 1500 && all(&["GetPixel", "CreateDelegate", "FromBase64String"])).then_some("takes hidden code out of a picture")
+}
+
 /// Content checks that depend only on the bytes, so they can be cached: YARA, ClamAV PE-section hashes and
 /// static PE traits (stored with a "~" prefix; whether they matter depends on where the file came from).
 pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Scanners) -> Vec<String> {
@@ -682,6 +725,9 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
     hits.extend(pe_score(data, &sections).map(|f| format!("~{f}")));
     if pe_dir(data, 14).is_some() && crypter_names(data) >= 40 {
         hits.push("Suspicious program: machine-made names in its code".into());
+    }
+    if pe_dir(data, 14).is_some() && let Some(names) = net_names(data) {
+        hits.extend(net_role(&names).map(|r| format!("Suspicious program: {r}")));
     }
     let imports = pe_imports(data, &sections);
     hits.extend(pe_role(&imports).map(|r| format!("Suspicious program: {r}")));
