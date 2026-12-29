@@ -495,6 +495,31 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         && t.lines().any(|l| l.len() * 10 >= t.len() * 7) {
         out.push("Script: Unpacks hidden code and can start programs (Node.js)".to_string());
     }
+    if matches!(ext, ".js" | ".jse" | ".wsf" | ".hta") && filler(data) {
+        out.push("Suspicious script: Real code hidden among filler".to_string());
+    }
+    if ext == ".vbs" && raw.len() >= 16 << 10 {
+        // nearly all of it is text in quotes, glued together and run; people's own scripts are mostly code
+        let quoted: usize = raw.lines().flat_map(|l| l.split('"').skip(1).step_by(2)).filter(|s| s.len() >= 40).map(str::len).sum();
+        runs_decoded |= quoted * 4 >= raw.len() * 3;
+    }
+    if matches!(ext, ".bat" | ".cmd") && raw.len() >= 100 << 10 {
+        // a program written out as text (behind "::", or as certutil reads it), more than half of the file
+        let text: usize = raw.lines().map(|l| l.trim().trim_start_matches(':')).filter(|l| l.len() >= 60 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))).map(str::len).sum();
+        runs_decoded |= text * 2 > raw.len();
+    }
+    generated |= ext == ".hta" && raw.lines().any(|l| l.len() > 100_000);
+    if ext == ".vbs" && raw.len() < 1000 && ["wscript.shell", "powershell", "http", ".run"].iter().all(|k| t.contains(k)) {
+        out.push("Suspicious script: Downloads and runs code".to_string());
+    }
+    if ext == ".ps1" && raw.len() >= 100 << 10 && t.contains("[byte[]]") {
+        // a program written out as numbers
+        let numbers = raw.bytes().filter(|b| b.is_ascii_hexdigit() || matches!(b, b',' | b' ' | b'x')).count();
+        runs_decoded |= numbers * 20 >= raw.len() * 19;
+    }
+    if ext == ".js" && raw.len() < 2000 && raw.trim().lines().count() == 1 && ["require(", "child_process", "http", ".exe"].iter().all(|k| t.contains(k)) {
+        out.push("Suspicious script: Downloads and runs a program (Node.js)".to_string());
+    }
     if runs_decoded {
         out.push("Suspicious script: Runs code it decodes at run time".to_string());
     }
@@ -502,6 +527,22 @@ pub fn tricks(data: &[u8], ext: &str) -> Vec<String> {
         out.push("Suspicious script: Machine-obfuscated code".to_string());
     }
     out
+}
+
+/// Windows Script Host code blown up past the size most scanners read: with comments and blanks, one line over and over,
+/// or a payload in one endless line of text. Libraries that size are modules, or have no WScript; what the filler itself says doesn't count.
+pub fn filler(data: &[u8]) -> bool {
+    if data.len() < 256 << 10 {
+        return false;
+    }
+    let raw: Vec<u8> = data.iter().filter(|&&b| b != 0).map(u8::to_ascii_lowercase).collect();
+    let mut times: std::collections::HashMap<&[u8], usize> = Default::default();
+    let lines: Vec<&[u8]> = raw.split(|&b| b == b'\n').map(<[u8]>::trim_ascii).filter(|l| !l.starts_with(b"//") && !(l.len() >= 100_000 && matches!(l[0], b'"' | b'\''))).collect();
+    lines.iter().for_each(|l| *times.entry(l).or_default() += 1);
+    let code = lines.into_iter().filter(|l| l.len() < 20 || times[l] < 1000).collect::<Vec<_>>().join(&b'\n');
+    let has = |k: &[u8]| code.windows(k.len()).any(|w| w == k);
+    code.len() * 10 < raw.len() * 4 && has(b"wscript") && [&b"activexobject"[..], b"createobject(\"", b"createobject('"].iter().any(|k| has(k))
+        && !has(b"module.exports") && !has(b"require(")
 }
 
 /// Code slipped into a developer's own source file (the worms that spread through npm and stolen GitHub accounts):

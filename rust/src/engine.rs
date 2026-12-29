@@ -751,7 +751,7 @@ pub(crate) fn engine_hits(data: &[u8], ext: &str, sigs: &Sigs, scanner: &mut Sca
     let small_or_padded = data.len() <= 4 << 20 || !matches!(ext, ".js" | ".py" | ".pyc")
         || (ext == ".js" && {
             let has = |k: &[u8]| data.windows(k.len()).any(|w| w.eq_ignore_ascii_case(k));
-            has(b"wscript.") && [&b"activexobject("[..], b"createobject(\"", b"createobject('"].iter().any(|k| has(k))
+            has(b"wscript.") && [&b"activexobject("[..], b"createobject(\"", b"createobject('"].iter().any(|k| has(k)) || crate::script::filler(data)
         });
     if (crate::script::SCRIPT_EXT.contains(&ext) || matches!(ext, ".py" | ".pyc")) && small_or_padded {
         let mut payloads = timed("script payloads", || crate::script::payloads(data));
