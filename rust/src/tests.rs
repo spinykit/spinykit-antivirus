@@ -936,6 +936,21 @@ fn more_bsdtar_formats() {
 }
 
 #[test]
+fn single_packed_files_are_opened() {
+    let d = tmp();
+    // the test text "BAD" packed by Python's lzma and bz2; .zst is a stored block, made here
+    let zst = [&[0x28, 0xb5, 0x2f, 0xfd, 0x20, BAD.len() as u8, (BAD.len() << 3 | 1) as u8, (BAD.len() >> 5) as u8, 0][..], BAD].concat();
+    std::fs::write(d.join("a.bin.xz"), hex::decode("fd377a585a000004e6d6b4460200210116000000742fe5a301001670726574656e642074686973206973206d616c77617265000066ad79a8130d2c5300012f17810849b11fb6f37d010000000004595a").unwrap()).unwrap();
+    std::fs::write(d.join("b.bin.bz2"), hex::decode("425a68393141592653592a6028340000079180400026675c80200021a9a6834f51faa100003aa6860a1d721ab9e5383e2ee48a70a12054c05068").unwrap()).unwrap();
+    std::fs::write(d.join("c.bin.zst"), &zst).unwrap();
+    std::fs::write(d.join("d.zip"), zip_bytes(&[("e.bin.zst", &zst)])).unwrap();
+    std::fs::write(d.join("e.tar.bin.zst"), &zst).unwrap(); // not a tar, whatever the name says
+    std::fs::write(d.join("f.bin.xz"), b"not packed at all").unwrap();
+    let paths: Vec<String> = run(&d, &sigs(None), None, &HashSet::new()).into_iter().map(|f| f.2).collect();
+    assert_eq!(paths, ["a.bin.xz > a.bin", "b.bin.bz2 > b.bin", "c.bin.zst > c.bin", "d.zip > e.bin.zst > e.bin", "e.tar.bin.zst > e.tar.bin"]);
+}
+
+#[test]
 fn self_extractors_are_opened() {
     let d = tmp();
     let src = tmp();

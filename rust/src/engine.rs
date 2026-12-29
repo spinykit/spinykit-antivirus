@@ -927,30 +927,82 @@ fn archive_type<'a>(head: &[u8], ext: &'a str) -> &'a str {
         [b'7', b'z', 0xbc, 0xaf, ..] => ".7z",
         [b'M', b'S', b'C', b'F', ..] => ".cab",
         [0x1f, 0x8b, ..] => ".gz",
+        [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => ".xz",
+        [b'B', b'Z', b'h', b'1'..=b'9', ..] => ".bz2",
+        [0x28, 0xb5, 0x2f, 0xfd, ..] => ".zst",
         _ => ext,
     }
 }
 
-/// A single file packed with gzip (invoice.js.gz), checked like an archive member. None: it holds a tar, bsdtar's job.
-fn scan_gz(src: impl Read, shown: &str, sigs: &Sigs, scanner: &mut Scanners, depth: u32) -> Option<Vec<Finding>> {
-    let mut gz = flate2::read::MultiGzDecoder::new(src);
+/// Types that hold one packed file, or a tar.
+const SINGLE: [&str; 4] = [".gz", ".xz", ".bz2", ".zst"];
+
+/// The start of a tar with one huge file "x", packed as .xz and as .bz2.
+const TAR_XZ: &str = "fd377a585a0000016922de36020021011c00000010cf58cce001ff002b5d003c0033501868898301dce26e0da2c2fe37351a13d39152201c70aeee05274bbc05920a68f2f7883887890000008762bb3f0001438004000000da8b1d743e300d8b020000000001595a";
+const TAR_BZ2: &str = "425a683131415926535940c3e7890000205b80c880400055800000e0001e400800200054534c8c4c4c4124d50f28c9a3d45f0314eb99a25ca6621f4d0e00cb07598c3db7a50bdf2eeaf9f17724538509040c3e7890";
+
+/// At most `most` + 1 bytes of a single .xz, .bz2 or .zst file; None: it holds a tar. Windows' bsdtar unpacks these only
+/// around an archive, but takes packed streams that follow each other as one: ours, a tar header, goes first.
+fn unpack_single(mut src: impl Read + Send, kind: &str, most: u64) -> Option<Vec<u8>> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    let head = match kind {
+        ".xz" => hex::decode(TAR_XZ).ok()?,
+        ".bz2" => hex::decode(TAR_BZ2).ok()?,
+        _ => {
+            let mut h = tar::Header::new_ustar();
+            h.set_path("x").ok()?;
+            h.set_size((1 << 33) - 1);
+            h.set_cksum();
+            // a frame of one stored block, 512 bytes long
+            [&[0x28, 0xb5, 0x2f, 0xfd, 0x60, 0, 1, 1, 0x10, 0][..], h.as_bytes()].concat()
+        }
+    };
+    let mut child = std::process::Command::new(tar_exe()).args(["-xOf", "-"]).creation_flags(0x0800_0000)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let (mut to, mut out) = (child.stdin.take()?, child.stdout.take()?);
     let mut data = vec![];
-    let _ = (&mut gz).take(512).read_to_end(&mut data);
+    let single = std::thread::scope(|s| {
+        s.spawn(move || io::Write::write_all(&mut to, &head).and_then(|_| io::copy(&mut src, &mut to)));
+        let _ = (&mut out).take(512).read_to_end(&mut data);
+        let single = data.get(257..262) != Some(b"ustar");
+        if single {
+            let _ = (&mut out).take((most + 1).saturating_sub(512)).read_to_end(&mut data);
+        }
+        let _ = child.kill(); // the writer stops too
+        single
+    });
+    let _ = child.wait();
+    (single && !data.is_empty()).then_some(data)
+}
+
+/// A single packed file (invoice.js.gz, invoice.js.xz), checked like an archive member. None: it holds a tar, bsdtar's job.
+fn scan_single(src: impl Read + Send, kind: &str, shown: &str, sigs: &Sigs, scanner: &mut Scanners, depth: u32) -> Option<Vec<Finding>> {
     let file = shown.rsplit([' ', '/', '\\']).next().unwrap_or("").to_lowercase();
-    if data.get(257..262) == Some(b"ustar") || file.ends_with(".tgz") || file.ends_with(".tar.gz") {
+    if [".tgz", ".txz", ".tbz2", ".tzst"].iter().any(|e| file.ends_with(e)) || file.strip_suffix(kind).is_some_and(|f| f.ends_with(".tar")) {
         return None;
     }
-    let name = gz.header().and_then(|h| h.filename()).map(|n| String::from_utf8_lossy(n).into_owned())
-        .and_then(|n| n.rsplit(['/', '\\']).next().map(String::from)).filter(|n| !n.is_empty())
-        .unwrap_or_else(|| file.rsplit_once('.').map_or("file", |f| f.0).to_string());
     let most = MAX_BYTES.min(LEFT.get());
-    // a damaged end still leaves what came before it
-    let _ = gz.take(most + 1).read_to_end(&mut data);
+    let (mut data, mut name) = (vec![], None);
+    if kind == ".gz" {
+        let mut gz = flate2::read::MultiGzDecoder::new(src);
+        let _ = (&mut gz).take(512).read_to_end(&mut data);
+        if data.get(257..262) == Some(b"ustar") {
+            return None;
+        }
+        name = gz.header().and_then(|h| h.filename()).map(|n| String::from_utf8_lossy(n).into_owned())
+            .and_then(|n| n.rsplit(['/', '\\']).next().map(String::from)).filter(|n| !n.is_empty());
+        // a damaged end still leaves what came before it
+        let _ = gz.take(most + 1).read_to_end(&mut data);
+    } else {
+        data = unpack_single(src, kind, most)?;
+    }
+    let name = name.unwrap_or_else(|| file.rsplit_once('.').map_or("file", |f| f.0).to_string());
     if data.len() as u64 > most || !take(data.len() as u64) {
         return Some(vec![]);
     }
     let (ext, shown) = (ext_of(&name), format!("{shown} > {name}"));
-    let mut found = member_findings(&data, &ext, ".gz", &shown, sigs, scanner);
+    let mut found = member_findings(&data, &ext, kind, &shown, sigs, scanner);
     found.extend(scan_bytes(&data, &ext, &shown, sigs, scanner, depth + 1));
     Some(found)
 }
@@ -970,7 +1022,7 @@ fn scan_bytes(data: &[u8], ext: &str, shown: &str, sigs: &Sigs, scanner: &mut Sc
         return scan_zip(Cursor::new(data), shown, ext, sigs, scanner, depth);
     }
     if PACKED_EXT.contains(&ext) {
-        if ext == ".gz" && let Some(found) = scan_gz(data, shown, sigs, scanner, depth) {
+        if SINGLE.contains(&ext) && let Some(found) = scan_single(data, ext, shown, sigs, scanner, depth) {
             return found;
         }
         if NO_DISK.load(Relaxed) {
@@ -1615,7 +1667,7 @@ pub fn check_file(path: &Path, sigs: &Sigs, scanner: &mut Scanners, cached: Opti
                 }
             } else if PACKED_EXT.contains(&kind) {
                 inner = timed("file: archive members", || {
-                    let single = if kind == ".gz" { File::open(path).ok().and_then(|f| scan_gz(f, &shown, sigs, scanner, depth)) } else { None };
+                    let single = if SINGLE.contains(&kind) { File::open(path).ok().and_then(|f| scan_single(f, kind, &shown, sigs, scanner, depth)) } else { None };
                     single.or_else(|| Some(scan_packed(File::open(path).ok()?, kind, &shown, sigs, scanner, depth))).unwrap_or_default()
                 });
             } else if (CONTAINERS.contains(&ext.as_str()) || crate::mail::MAIL_EXT.contains(&ext.as_str())) && entry.size <= MAX_BYTES {
