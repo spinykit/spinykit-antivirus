@@ -863,6 +863,16 @@ fn inno(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     Some(out)
 }
 
+/// An installer with nothing to install (the GuLoader kind): no program besides small plugin DLLs, a block of hidden
+/// code, and junk files that repeat one byte. Compressed files are left out by their even higher entropy.
+pub fn empty_installer(files: &[(String, Vec<u8>)]) -> bool {
+    use crate::engine::entropy;
+    let (programs, data): (Vec<_>, Vec<_>) = files.iter().skip(1).map(|f| &f.1).filter(|b| b.len() >= 1000).partition(|b| b.starts_with(b"MZ"));
+    let plugin = |b: &[u8]| b.len() < 150 << 10 && le32(b, 0x3C).and_then(|p| b.get(p.saturating_add(23))).is_some_and(|c| c & 0x20 != 0);
+    programs.iter().all(|b| plugin(b)) && data.iter().any(|b| entropy(&b[..b.len().min(300_000)]) < 0.6)
+        && data.iter().any(|b| b.len() > 50 << 10 && (7.2..7.9).contains(&entropy(&b[..b.len().min(300_000)])))
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -1046,6 +1056,22 @@ pub mod tests {
         let mut exe = nsis_exe(&[b""])[..1024 + 24].to_vec();
         exe.extend(((28 + body.len()) as u32).to_le_bytes());
         [exe, body].concat()
+    }
+
+    #[test]
+    fn installers_with_nothing_to_install() {
+        let mut x = 7u32;
+        // 7 of 8 bits random: entropy of code in disguise, below that of compressed files
+        let hidden: Vec<u8> = (0..100_000).map(|_| { x = x.wrapping_mul(1103515245).wrapping_add(12345); (x >> 24) as u8 % 180 }).collect();
+        let mut dll = b"MZ".to_vec();
+        dll.resize(2000, 0);
+        (dll[0x3C], dll[0x40 + 23]) = (0x40, 0x20);
+        let exe = { let mut e = dll.clone(); e[0x40 + 23] = 0; e };
+        let set = |f: &[&[u8]]| [&[&b"script"[..]], f].concat().iter().map(|b| (String::new(), b.to_vec())).collect::<Vec<_>>();
+        assert!(empty_installer(&set(&[&dll, &hidden, &[0xc3; 5000]])));
+        assert!(!empty_installer(&set(&[&dll, &hidden, &[0xc3; 5000], &exe]))); // it installs a program
+        assert!(!empty_installer(&set(&[&dll, &hidden])));
+        assert!(!empty_installer(&set(&[&dll, &[0xc3; 5000]])));
     }
 
     #[test]

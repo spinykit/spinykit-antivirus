@@ -903,6 +903,9 @@ fn scan_bytes(data: &[u8], ext: &str, shown: &str, sigs: &Sigs, scanner: &mut Sc
     };
     if !files.is_empty() {
         let mut found = vec![];
+        if container == ".nsis" && crate::bundles::empty_installer(&files) {
+            found.push(finding("suspicious", "Suspicious program: an installer with hidden code and nothing to install", shown));
+        }
         for (name, bytes) in files {
             if !take(bytes.len() as u64) {
                 break;
