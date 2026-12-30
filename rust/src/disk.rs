@@ -153,15 +153,16 @@ pub fn planted_dll(files: &[(&str, bool)], most: usize) -> bool {
     files.len() <= most && !folders(".exe").is_disjoint(&folders(".dll"))
 }
 
-/// Reads the listed files (path, size, place) within the budget.
+/// Reads the listed files (path, size, place) within the budget; the rest are listed empty, so a big disk never looks small.
 fn collect<T>(mut list: Vec<(String, u64, T)>, out: &mut Vec<(String, Vec<u8>)>, read: impl Fn(&T, u64) -> Vec<u8>) {
     list.sort_by_key(|f| f.1);
     let mut left = BUDGET.saturating_sub(out.iter().map(|f| f.1.len() as u64).sum());
     for (name, size, at) in list {
         if size == 0 { continue }
-        if size > left.min(MAX_FILE) || out.len() >= MAX_FILES { break }
-        left -= size;
-        out.push((name, read(&at, size)));
+        if out.len() >= MAX_FILES { break }
+        let fits = size <= left.min(MAX_FILE);
+        if fits { left -= size }
+        out.push((name, if fits { read(&at, size) } else { vec![] }));
     }
 }
 
@@ -549,6 +550,13 @@ pub mod tests {
     pub fn images(name: &str, body: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
         vec![("ntfs.vhdx", vhdx(&partitioned(&ntfs(name, body)))), ("fat.vhd", vhd_dynamic(&partitioned(&fat(false, name, body)))),
              ("exfat.vhd", vhd_fixed(&partitioned(&fat(true, name, body)))), ("bare.vhd", vhd_fixed(&ntfs(name, body)))]
+    }
+
+    #[test]
+    fn files_too_large_to_read_are_still_counted() {
+        let mut out = vec![];
+        collect(vec![("big".into(), MAX_FILE + 1, ()), ("small".into(), 3, ())], &mut out, |_, n| vec![1; n as usize]);
+        assert_eq!(out, [("small".to_string(), vec![1; 3]), ("big".to_string(), vec![])]);
     }
 
     #[test]

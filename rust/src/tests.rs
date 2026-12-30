@@ -1010,6 +1010,7 @@ fn archive_that_feeds_a_program_a_disguised_script_is_flagged() {
     make("a.zip", "start lua.exe log.txt", &text);
     make("b.zip", "start lua.exe", &text);
     make("c.zip", "start lua.exe log.txt", "short");
+    std::fs::write(d.join("d.zip"), zip_bytes(&[("run.cmd", b"tool.exe data.csv"), ("tool.exe", b"MZ"), ("data.csv", text.as_bytes())])).unwrap(); // an ordinary tool
     let found: Vec<_> = run(&d, &sigs(None), None, &HashSet::new()).into_iter().map(|f| f.2).collect();
     assert_eq!(found, ["a.zip"]);
 }

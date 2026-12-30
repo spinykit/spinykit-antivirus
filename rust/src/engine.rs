@@ -1221,9 +1221,10 @@ fn scan_zip<R: Read + Seek>(src: R, shown_base: &str, ext: &str, sigs: &Sigs, sc
         found.extend(member_findings(&data, &mext, ext, &shown, sigs, scanner));
         found.extend(scan_bytes(&data, &mext, &shown, sigs, scanner, depth + 1));
     }
-    // a clean interpreter, a large script dressed up as text, and one line that brings them together
+    // a clean interpreter, a large script dressed up as text, and one line that brings them together (tables and settings
+    // are what ordinary tools are started with)
     let named = |ends: &[&str], least: usize| parts.iter().any(|(n, size)| *size >= least && ends.iter().any(|e| n.ends_with(e)) && launcher.contains(n.as_str()));
-    if named(&[".exe"], 0) && named(&[".txt", ".log", ".dat", ".ini", ".cfg", ".csv"], 50_000) {
+    if named(&[".exe"], 0) && named(&[".txt", ".log"], 50_000) {
         found.push(finding("suspicious", "Archive starts a program with a script disguised as text", shown_base));
     }
     if blob && runs {
@@ -1364,7 +1365,8 @@ fn scan_packed(mut file: File, container: &str, shown: &str, sigs: &Sigs, scanne
         found.extend(member_findings(&data, &mext, container, &ms, sigs, scanner));
         found.extend(scan_bytes(&data, &mext, &ms, sigs, scanner, depth + 1));
     }
-    if [".iso", ".img"].contains(&container) && crate::disk::planted_dll(&names.iter().map(|n| (n.0.as_str(), n.1)).collect::<Vec<_>>(), SMALL_IMAGE) {
+    // counted from the list: `names` lacks the files too large to read
+    if [".iso", ".img"].contains(&container) && sizes.len() <= SMALL_IMAGE && crate::disk::planted_dll(&names.iter().map(|n| (n.0.as_str(), n.1)).collect::<Vec<_>>(), SMALL_IMAGE) {
         found.push(finding("suspicious", PLANTED_DLL, shown));
     }
     let _ = io::copy(&mut stream.into_inner(), &mut io::sink()); // the padding after the last member: lets tar end by itself
